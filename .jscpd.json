@@ -1,5 +1,5 @@
 {
-  "path": ["src", "examples", "scripts"],
+  "path": ["src", "packages/fake-reparo/src", "examples", "scripts"],
   "format": ["python"],
   "ignorePattern": [
     "(?m)^(?:from|import) [^(\\n]*$",

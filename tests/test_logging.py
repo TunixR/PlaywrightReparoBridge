@@ -34,7 +34,7 @@ def test_the_logger_tree_has_only_a_null_handler() -> None:
 
     assert [type(h) for h in root.handlers] == [logging.NullHandler]
     assert root.level == logging.NOTSET
-    for child in ("run", "recovery", "checks", "report", "testing"):
+    for child in ("run", "recovery", "checks", "report"):
         logger = logging.getLogger(f"{PACKAGE}.{child}")
         assert logger.handlers == []
         assert logger.level == logging.NOTSET
@@ -245,11 +245,7 @@ async def test_recovery_lines_carry_the_failing_events_extras_and_every_line_the
         )
 
     assert result.outcome == "completed", result.reason
-    bridge = [
-        r
-        for r in caplog.records
-        if r.name.startswith(PACKAGE) and r.name != f"{PACKAGE}.testing"
-    ]
+    bridge = [r for r in caplog.records if r.name.startswith(PACKAGE)]
     assert {r.name for r in bridge} >= {
         f"{PACKAGE}.{child}" for child in ("run", "recovery", "checks", "report")
     }

@@ -1,34 +1,34 @@
-"""FakeReparo as a standalone server, driven by a raw `websockets` client (no bridge code)."""
+"""FakeReparo as a standalone server, driven by a raw `websockets` client (no Bridge, no page)."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
-import subprocess
-import sys
 from typing import Any, cast
 
 import aiohttp
 import pytest
-from websockets.asyncio.client import ClientConnection, connect
-from websockets.exceptions import ConnectionClosed
-
-from reparo_playwright_bridge.testing import (
+from fake_reparo import (
+    Act,
     Close,
     Continue,
     Fail,
     FakeReparo,
+    FakeReparoError,
+    Observe,
     Report,
     SendError,
     SendRaw,
     Silence,
     Step,
 )
-from reparo_playwright_bridge.testing._payload_schema import (
+from fake_reparo._payload_schema import (
     RecoveryPayload,
     RobotCapabilities,
 )
+from websockets.asyncio.client import ClientConnection, connect
+from websockets.exceptions import ConnectionClosed
 
 type JsonObject = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # decoded frames hold any JSON
 
@@ -260,7 +260,7 @@ async def test_an_invalid_payload_gets_reparos_invalid_payload_error_and_close_1
 async def test_a_rejected_payload_is_logged_without_its_values(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    caplog.set_level(logging.DEBUG, logger="reparo_playwright_bridge")
+    caplog.set_level(logging.DEBUG, logger="fake_reparo")
     payload = valid_payload(variables="secret-variable-value")
 
     answer, _ = await payload_answer(payload)
@@ -394,6 +394,68 @@ async def test_a_script_that_runs_out_without_a_terminal_step_closes_and_is_mark
     assert reparo.script_exhausted
 
 
+# --- A whole Recovery ---
+
+
+def jpeg(width: int, height: int) -> bytes:
+    """A JPEG's first bytes, up to the header that holds its size."""
+    frame_header = b"\xff\xc0\x00\x0b\x08" + height.to_bytes(2) + width.to_bytes(2)
+    return b"\xff\xd8" + frame_header + b"\x01\x01\x11\x00"
+
+
+async def test_a_whole_recovery_plays_with_no_page() -> None:
+    script = [Act("left_single", [640, 360]), CONTINUE]
+    async with FakeReparo(script, expected_size=(1280, 720)) as reparo:
+        async with open_socket(reparo) as ws:
+            await ws.send(json.dumps(valid_payload()))
+            assert (await next_json(ws))["type"] == "screenshot"
+            await ws.send(jpeg(1280, 720))
+            assert await next_json(ws) == {
+                "type": "action",
+                "content": {
+                    "action_type": "left_single",
+                    "action_inputs": {"start_box": [640, 360]},
+                },
+            }
+            await ws.send(json.dumps({"success": True, "action_type": "left_single"}))
+            done = await next_json(ws)
+        recovery_id = cast(str, done["id"])
+        status = await report(reparo, recovery_id, reparo.robot_key, {"success": True})
+
+    assert done["type"] == "done"
+    assert done["content"]["continue_from_model_event_id"] == "click_approve"
+    assert status == 204
+    assert reparo.reports == [Report(recovery_id=recovery_id, body={"success": True})]
+
+
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [
+        pytest.param('{"not": "binary"}', "not binary", id="json"),
+        pytest.param(b"\x89PNG\r\n", "not a JPEG", id="png"),
+        pytest.param(
+            jpeg(800, 600), "800x600, not the expected 1280x720", id="wrong size"
+        ),
+        pytest.param(None, "no screenshot reply within", id="no reply"),
+    ],
+)
+async def test_a_bad_screenshot_reply_fails_the_test(
+    monkeypatch: pytest.MonkeyPatch, reply: str | bytes | None, problem: str
+) -> None:
+    monkeypatch.setattr("fake_reparo._server.SCREENSHOT_BUDGET", 0.5)
+
+    with pytest.raises(FakeReparoError, match=problem):
+        async with (
+            FakeReparo([Observe(), CONTINUE], expected_size=(1280, 720)) as reparo,
+            open_socket(reparo) as ws,
+        ):
+            await ws.send(json.dumps(valid_payload()))
+            _ = await next_json(ws)
+            if reply is not None:
+                await ws.send(reply)
+            _ = await next_json(ws)
+
+
 # --- report_result ---
 
 
@@ -416,15 +478,6 @@ async def report(
         ) as response,
     ):
         return response.status
-
-
-async def test_report_result_is_recorded_for_a_recovery_id_the_fake_gave() -> None:
-    async with FakeReparo([CONTINUE]) as reparo:
-        recovery_id = await recovery_id_from(reparo)
-        status = await report(reparo, recovery_id, reparo.robot_key, {"success": True})
-
-    assert status == 204
-    assert reparo.reports == [Report(recovery_id=recovery_id, body={"success": True})]
 
 
 @pytest.mark.parametrize(
@@ -453,27 +506,3 @@ async def test_report_result_is_refused_like_reparo(
 
     assert got == status
     assert reparo.reports == []
-
-
-# --- Packaging ---
-
-
-def test_importing_the_testing_module_without_aiohttp_names_the_extra() -> None:
-    hide_aiohttp_then_import = (
-        "import sys\n"
-        "sys.modules['aiohttp'] = None\n"
-        "try:\n"
-        "    import reparo_playwright_bridge.testing\n"
-        "except ImportError as exc:\n"
-        "    print(exc)\n"
-        "else:\n"
-        "    print('imported')\n"
-    )
-    done = subprocess.run(
-        [sys.executable, "-c", hide_aiohttp_then_import],
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-
-    assert "[fake]" in done.stdout

@@ -7,19 +7,15 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 
 
-@dataclass(frozen=True)
-class Locate:
-    """A point target resolved just before sending: the centre of `selector`'s bounding box, in
-    CSS pixels, on the active page. A selector that matches nothing fails the script loudly.
+class DeferredPoint:
+    """A point target found just before its action is sent, by `FakeReparo.locate`.
 
-    It stands in for the coordinates Reparo reads off a screenshot, so it only makes sense for
-    `coordinates` targeting (`start_box` / `end_box`), which the vision Modality owns.
+    The base for a Bridge's own targets, which name something on the screen. It stands in for the
+    coordinates Reparo reads off a screenshot.
     """
 
-    selector: str
 
-
-type Target = Locate | Sequence[float]
+type Target = DeferredPoint | Sequence[float]
 
 
 @dataclass(frozen=True)
@@ -31,9 +27,9 @@ class Observe:
 class Act:
     """A screenshot request, then an `action` frame.
 
-    `target` (a literal `[x, y]` or a `Locate`) becomes the action's `start_box`; `None` sends
+    `target` (a literal `[x, y]` or a `DeferredPoint`) becomes the action's `start_box`; `None` sends
     no target, as for `type`, `hotkey` or `wait`. Other `inputs` go into `action_inputs` as-is,
-    except that a `Locate` among them (`end_box=Locate(...)`) is resolved too.
+    except that a `DeferredPoint` among them (as `end_box`, say) is located too.
     """
 
     action_type: str
