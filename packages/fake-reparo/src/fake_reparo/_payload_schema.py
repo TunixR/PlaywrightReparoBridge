@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import ClassVar, Literal
+from typing import ClassVar, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _required_id(value: object) -> str:
@@ -15,7 +15,7 @@ def _required_id(value: object) -> str:
         if not value.strip():
             raise ValueError("id fields must be non-empty")
         return value
-    raise TypeError("id fields must be str or int")
+    raise ValueError("id fields must be str or int")
 
 
 def _optional_id(value: object) -> str | None:
@@ -25,7 +25,7 @@ def _optional_id(value: object) -> str | None:
         return str(value)
     if isinstance(value, str):
         return value if value.strip() else None
-    raise TypeError("activity_id must be str, int, or null")
+    raise ValueError("optional id fields must be str, int, or null")
 
 
 class _Strict(BaseModel):
@@ -52,7 +52,7 @@ class _EventFields(_Strict):
     def _normalize_required_id(cls, value: object) -> str:
         return _required_id(value)
 
-    @field_validator("activity_id", mode="before")
+    @field_validator("activity_id", "model_event_id", mode="before")
     @classmethod
     def _normalize_optional_id(cls, value: object) -> str | None:
         return _optional_id(value)
@@ -82,15 +82,17 @@ class RecoveryErroredAct(_EventFields):
     error_description: str
 
 
-class RobotCapabilities(_Strict):
+class RecoveryCapabilities(_Strict):
     """The robot's Modalities, most preferred first, and whether it offers Text targeting (`ocr`).
 
-    `details` only tells the agent how to write targets (e.g. `{"dom": {"selector_syntax": "css"}}`).
+    `details` has settings per Modality (e.g. `{"dom": {"selector_syntax": "css"}}`).
     """
 
-    modalities: list[Literal["vision", "dom", "a11y"]] = Field(min_length=1)
+    modalities: list[Literal["vision", "dom", "a11y"]] = Field(
+        default_factory=lambda: ["vision"], min_length=1
+    )
     ocr: bool = False
-    details: dict[str, object] | None = None
+    details: dict[str, dict[str, object]] = Field(default_factory=dict)
 
     @field_validator("modalities")
     @classmethod
@@ -100,8 +102,14 @@ class RobotCapabilities(_Strict):
         return value
 
 
+type ContractVersion = Literal[2]
+
+CONTRACT_VERSION: Final[ContractVersion] = 2
+"""The one Contract version Reparo speaks, checked before the rest of the payload."""
+
+
 class RecoveryPayload(_Strict):
-    contract_version: StrictInt
+    contract_version: ContractVersion
     task_name: str
     platform: str
     os: str
@@ -110,9 +118,7 @@ class RecoveryPayload(_Strict):
     errored_act: RecoveryErroredAct
     model: str
     recovery_task: str | None = None
-    capabilities: RobotCapabilities = Field(
-        default_factory=lambda: RobotCapabilities(modalities=["vision"])
-    )
+    capabilities: RecoveryCapabilities = Field(default_factory=RecoveryCapabilities)
 
     @field_validator("model")
     @classmethod

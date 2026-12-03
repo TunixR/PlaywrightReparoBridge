@@ -23,10 +23,6 @@ from fake_reparo import (
     Silence,
     Step,
 )
-from fake_reparo._payload_schema import (
-    RecoveryPayload,
-    RobotCapabilities,
-)
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
@@ -218,10 +214,6 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
             id="missing errored_act",
         ),
         pytest.param(
-            {k: v for k, v in valid_payload().items() if k != "contract_version"},  # pyright: ignore[reportAny]  # payload values are any JSON
-            id="missing contract_version",
-        ),
-        pytest.param(
             valid_payload(
                 ui_log=[{**valid_payload()["ui_log"][0], "timestamp": "yesterday"}]
             ),
@@ -240,7 +232,25 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
             valid_payload(capabilities={"modalities": ["dom", "dom"]}),
             id="duplicate modalities",
         ),
-        pytest.param(["not", "an", "object"], id="JSON but not an object"),
+        pytest.param(
+            valid_payload(
+                errored_act={**valid_payload()["errored_act"], "event_id": None}
+            ),
+            id="null event_id",
+        ),
+        pytest.param(
+            valid_payload(
+                errored_act={**valid_payload()["errored_act"], "model_event_id": 1.5}
+            ),
+            id="model_event_id neither text nor integer",
+        ),
+        pytest.param(
+            valid_payload(capabilities={"details": None}), id="null capability details"
+        ),
+        pytest.param(
+            valid_payload(capabilities={"details": {"dom": "css"}}),
+            id="capability details not an object per modality",
+        ),
         pytest.param("not json", id="text that is not JSON"),
         pytest.param(b"\x00", id="binary frame"),
     ],
@@ -254,6 +264,30 @@ async def test_an_invalid_payload_gets_reparos_invalid_payload_error_and_close_1
     assert answer["code"] == "INVALID_RECOVERY_PAYLOAD"
     assert isinstance(answer["content"], str)
     assert answer["content"]
+    assert close_code == 1003
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(
+            {k: v for k, v in valid_payload().items() if k != "contract_version"},  # pyright: ignore[reportAny]  # payload values are any JSON
+            id="missing",
+        ),
+        pytest.param(valid_payload(contract_version=1), id="older"),
+        pytest.param(valid_payload(contract_version=3), id="newer"),
+        pytest.param(valid_payload(contract_version=2.0), id="float"),
+        pytest.param(["not", "an", "object"], id="JSON but not an object"),
+        pytest.param(valid_payload(contract_version=1, model=" "), id="checked first"),
+    ],
+)
+async def test_any_contract_version_but_2_is_refused_like_reparo(
+    payload: object,
+) -> None:
+    answer, close_code = await payload_answer(payload)
+
+    assert answer["type"] == "error"
+    assert answer["code"] == "UNSUPPORTED_CONTRACT_VERSION"
     assert close_code == 1003
 
 
@@ -273,25 +307,35 @@ async def test_a_rejected_payload_is_logged_without_its_values(
     assert "secret-variable-value" not in caplog.text
 
 
-async def test_the_optional_payload_fields_are_accepted() -> None:
+@pytest.mark.parametrize(
+    "capabilities",
+    [
+        pytest.param({}, id="empty"),
+        pytest.param(
+            {
+                "modalities": ["dom", "vision"],
+                "ocr": True,
+                "details": {"dom": {"selector_syntax": "css"}},
+            },
+            id="full",
+        ),
+    ],
+)
+async def test_the_optional_payload_fields_are_accepted(
+    capabilities: JsonObject,
+) -> None:
     entry = {**valid_payload()["ui_log"][0], "model_event_id": "open_requests"}
-    errored = {**valid_payload()["errored_act"], "model_event_id": "click_approve"}
+    errored = {**valid_payload()["errored_act"], "model_event_id": 7}
     payload = valid_payload(
         ui_log=[entry],
         errored_act=errored,
         recovery_task="Approve the request through the Actions menu.",
-        capabilities={"modalities": ["vision"], "ocr": False},
+        capabilities=capabilities,
     )
 
     answer, _ = await payload_answer(payload)
 
     assert answer["type"] == "done"
-
-
-def test_absent_capabilities_default_to_vision_without_ocr() -> None:
-    payload = RecoveryPayload.model_validate(valid_payload())
-
-    assert payload.capabilities == RobotCapabilities(modalities=["vision"], ocr=False)
 
 
 # --- Script steps ---

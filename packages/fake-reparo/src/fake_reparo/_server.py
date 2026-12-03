@@ -16,7 +16,7 @@ from typing import Any, Self, cast
 from aiohttp import WSMessage, WSMsgType, web
 from pydantic import ValidationError
 
-from fake_reparo._payload_schema import RecoveryPayload
+from fake_reparo._payload_schema import CONTRACT_VERSION, RecoveryPayload
 from fake_reparo._steps import (
     TERMINAL_STEPS,
     Act,
@@ -220,11 +220,24 @@ class FakeReparo:
         decoded = _decode_json_text(first)
         if decoded is None:
             log.warning("FakeReparo rejected the payload (close 1003): not JSON text")
-            await self._reject_payload(ws, "The payload must be JSON text")
+            await self._reject_payload(
+                ws, INVALID_RECOVERY_PAYLOAD, "The payload must be JSON text"
+            )
             return
         if isinstance(decoded, dict):
             self.payloads.append(cast(JsonObject, decoded))
             self._payload_received.set()
+        if not _speaks_contract_version(cast(object, decoded)):
+            log.warning(
+                "FakeReparo rejected the payload (close 1003): its contract_version isn't %s",
+                CONTRACT_VERSION,
+            )
+            await self._reject_payload(
+                ws,
+                UNSUPPORTED_CONTRACT_VERSION,
+                f"Reparo speaks contract version {CONTRACT_VERSION}",
+            )
+            return
         try:
             _ = RecoveryPayload.model_validate(decoded)
         except ValidationError as exc:
@@ -232,7 +245,7 @@ class FakeReparo:
                 "FakeReparo rejected the payload (close 1003): %s",
                 _error_locations(exc),
             )
-            await self._reject_payload(ws, str(exc))
+            await self._reject_payload(ws, INVALID_RECOVERY_PAYLOAD, str(exc))
             return
         payload = cast(JsonObject, decoded)
         reader = asyncio.create_task(self._record_robot_frames(ws))
@@ -253,11 +266,11 @@ class FakeReparo:
             _ = reader.cancel()
             _ = player.cancel()
 
-    async def _reject_payload(self, ws: web.WebSocketResponse, content: str) -> None:
-        await ws.send_json(
-            {"type": "error", "code": INVALID_RECOVERY_PAYLOAD, "content": content}
-        )
-        _ = await ws.close(code=1003, message=b"Invalid recovery payload")
+    async def _reject_payload(
+        self, ws: web.WebSocketResponse, code: str, content: str
+    ) -> None:
+        await ws.send_json({"type": "error", "code": code, "content": content})
+        _ = await ws.close(code=1003, message=code.encode())
 
     async def _record_robot_frames(self, ws: web.WebSocketResponse) -> None:
         """Record every frame the robot sends after its payload, until the socket closes."""
@@ -449,6 +462,14 @@ def _decode_json_text(frame: WSMessage) -> object | None:
         return cast(object, json.loads(cast(str, frame.data)))
     except json.JSONDecodeError:
         return None
+
+
+def _speaks_contract_version(payload: object) -> bool:
+    """Whether `contract_version` is the JSON integer Reparo accepts; `2.0` and `true` aren't."""
+    if not isinstance(payload, dict):
+        return False
+    sent = cast(JsonObject, payload).get("contract_version")
+    return type(sent) is int and sent == CONTRACT_VERSION
 
 
 def _error_locations(exc: ValidationError) -> str:
