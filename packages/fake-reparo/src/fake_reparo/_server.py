@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
 import socket
 import uuid
@@ -13,25 +14,26 @@ from types import TracebackType
 from typing import Any, Self, cast
 
 from aiohttp import WSMessage, WSMsgType, web
-from playwright.async_api import BrowserContext, Page
 from pydantic import ValidationError
 
-from reparo_playwright_bridge._context import latest_open_page
-from reparo_playwright_bridge._log import testing_log
-from reparo_playwright_bridge.testing._payload_schema import RecoveryPayload
-from reparo_playwright_bridge.testing._steps import (
+from fake_reparo._payload_schema import CONTRACT_VERSION, RecoveryPayload
+from fake_reparo._steps import (
     TERMINAL_STEPS,
     Act,
     Close,
     Continue,
+    DeferredPoint,
     Fail,
-    Locate,
     Observe,
     SendError,
     SendRaw,
     Silence,
     Step,
+    Target,
 )
+
+log = logging.getLogger("fake_reparo")
+log.addHandler(logging.NullHandler())
 
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
 AGENT_ID_HEADER = "X-AGENT-ID"
@@ -45,6 +47,9 @@ SCREENSHOT_BUDGET = 15.0
 ACTION_BUDGET = 60.0
 """Seconds the robot has to answer an action, so a robot that never replies can't hang a test."""
 _CLOSING = (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR)
+
+type Size = tuple[int, int]
+"""Width and height, in pixels."""
 
 type JsonObject = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # decoded JSON holds any value
 
@@ -65,21 +70,22 @@ class FakeReparo:
     """Plays one hand-written Recovery script per payload, and records what the robot sent.
 
     `async with FakeReparo(script) as reparo:` serves the recovery WebSocket and
-    `POST report_result` on localhost. Point `ReparoSettings(base_url=reparo.url,
-    robot_key=reparo.robot_key)` at it; add `eval_agent_id=reparo.agent_id` to reach it on the
-    eval endpoint, which plays the same script. `context` is needed only to resolve `Locate` targets
-    and to check screenshot replies against the viewport size.
+    `POST report_result` on localhost. Point the Bridge at `reparo.url` with `reparo.robot_key`;
+    give it `reparo.agent_id` too to reach the eval endpoint, which plays the same script.
 
     It checks every reply to its own screenshot requests (`Observe`, `Act`): one binary JPEG,
-    within 15 s, at the viewport size. A violation, or a broken script (a `Locate` that matches
-    nothing), is recorded in `problems` and raises `FakeReparoError` when the `async with` ends.
+    within 15 s, at `expected_size` if given. A violation, or a broken script, is recorded in
+    `problems` and raises `FakeReparoError` when the `async with` ends.
+
+    A Bridge that knows its screen subclasses it: `screenshot_size` for a size that changes while
+    the script plays, and `locate` for its own `DeferredPoint` targets.
     """
 
     def __init__(
         self,
         script: Sequence[Step],
-        context: BrowserContext | None = None,
         *,
+        expected_size: Size | None = None,
         ping_interval: float = PING_INTERVAL,
     ) -> None:
         self._script: tuple[Step, ...] = tuple(script)
@@ -88,7 +94,7 @@ class FakeReparo:
             raise ValueError(
                 f"FakeReparo script has steps after the terminal step {early_ends[0]!r}"
             )
-        self._context: BrowserContext | None = context  # resolves `Locate` targets
+        self._expected_size: Size | None = expected_size
         self.ping_interval: float = ping_interval
         self.robot_key: str = secrets.token_urlsafe(16)
         self.agent_id: str = str(uuid.uuid4())
@@ -109,10 +115,18 @@ class FakeReparo:
 
     @property
     def url(self) -> str:
-        """The base URL to give `ReparoSettings`."""
+        """The base URL to give the Bridge."""
         if self._port is None:
             raise RuntimeError("FakeReparo is not running; use `async with`")
         return f"http://127.0.0.1:{self._port}"
+
+    def screenshot_size(self) -> Size | None:
+        """The size a screenshot must have now; None accepts any."""
+        return self._expected_size
+
+    async def locate(self, target: DeferredPoint) -> Sequence[float]:
+        """Where `target` is now, in the screenshot's coordinates; raises to break the script."""
+        raise NotImplementedError(f"this FakeReparo can't locate {target!r}")
 
     async def wait_for_payload(self) -> None:
         """Return once the robot has sent a payload (a JSON object), at once if it already has."""
@@ -172,14 +186,14 @@ class FakeReparo:
         ws = web.WebSocketResponse(max_msg_size=0)
         _ = await ws.prepare(request)
         if request.headers.get(ROBOT_KEY_HEADER) != self.robot_key:
-            testing_log.warning("FakeReparo rejected a robot key (close 1008)")
+            log.warning("FakeReparo rejected a robot key (close 1008)")
             _ = await ws.close(code=1008, message=b"Invalid robot key")
             return ws
         if (
             request.path == "/evals/recovery/ws"
             and request.headers.get(AGENT_ID_HEADER) != self.agent_id
         ):
-            testing_log.warning("FakeReparo rejected an agent id (close 1008)")
+            log.warning("FakeReparo rejected an agent id (close 1008)")
             _ = await ws.close(code=1008, message=b"Invalid robot key or agent id")
             return ws
         pinger = asyncio.create_task(self._keep_alive(ws))
@@ -205,22 +219,33 @@ class FakeReparo:
             return
         decoded = _decode_json_text(first)
         if decoded is None:
-            testing_log.warning(
-                "FakeReparo rejected the payload (close 1003): not JSON text"
+            log.warning("FakeReparo rejected the payload (close 1003): not JSON text")
+            await self._reject_payload(
+                ws, INVALID_RECOVERY_PAYLOAD, "The payload must be JSON text"
             )
-            await self._reject_payload(ws, "The payload must be JSON text")
             return
         if isinstance(decoded, dict):
             self.payloads.append(cast(JsonObject, decoded))
             self._payload_received.set()
+        if not _speaks_contract_version(cast(object, decoded)):
+            log.warning(
+                "FakeReparo rejected the payload (close 1003): its contract_version isn't %s",
+                CONTRACT_VERSION,
+            )
+            await self._reject_payload(
+                ws,
+                UNSUPPORTED_CONTRACT_VERSION,
+                f"Reparo speaks contract version {CONTRACT_VERSION}",
+            )
+            return
         try:
             _ = RecoveryPayload.model_validate(decoded)
         except ValidationError as exc:
-            testing_log.warning(
+            log.warning(
                 "FakeReparo rejected the payload (close 1003): %s",
                 _error_locations(exc),
             )
-            await self._reject_payload(ws, str(exc))
+            await self._reject_payload(ws, INVALID_RECOVERY_PAYLOAD, str(exc))
             return
         payload = cast(JsonObject, decoded)
         reader = asyncio.create_task(self._record_robot_frames(ws))
@@ -232,7 +257,7 @@ class FakeReparo:
             if player.done() and (exc := player.exception()) is not None:
                 # A broken script stays loud: it fails the `async with`, and ends the Recovery.
                 self.problems.append(f"the script broke: {exc}")
-                testing_log.error("FakeReparo's script broke: %s", exc)
+                log.error("FakeReparo's script broke: %s", exc)
                 _ = await ws.close()
             elif reader.done():  # the robot closed first: nothing left to play to
                 _ = player.cancel()
@@ -241,11 +266,11 @@ class FakeReparo:
             _ = reader.cancel()
             _ = player.cancel()
 
-    async def _reject_payload(self, ws: web.WebSocketResponse, content: str) -> None:
-        await ws.send_json(
-            {"type": "error", "code": INVALID_RECOVERY_PAYLOAD, "content": content}
-        )
-        _ = await ws.close(code=1003, message=b"Invalid recovery payload")
+    async def _reject_payload(
+        self, ws: web.WebSocketResponse, code: str, content: str
+    ) -> None:
+        await ws.send_json({"type": "error", "code": code, "content": content})
+        _ = await ws.close(code=1003, message=code.encode())
 
     async def _record_robot_frames(self, ws: web.WebSocketResponse) -> None:
         """Record every frame the robot sends after its payload, until the socket closes."""
@@ -292,7 +317,7 @@ class FakeReparo:
                     )
                     return
                 case Fail():
-                    testing_log.info("FakeReparo fails the Recovery: %s", step.reason)
+                    log.info("FakeReparo fails the Recovery: %s", step.reason)
                     await self._send_done(
                         ws,
                         success=False,
@@ -321,13 +346,13 @@ class FakeReparo:
                 case Silence():
                     await asyncio.sleep(step.seconds)
         self.script_exhausted = True
-        testing_log.warning(
+        log.warning(
             "FakeReparo's script ran out without a terminal step; closing the socket"
         )
         _ = await ws.close()
 
     async def _screenshot(self, ws: web.WebSocketResponse) -> None:
-        """Ask for a screenshot and check the reply: one binary JPEG, in time, at the viewport size."""
+        """Ask for a screenshot and check the reply: one binary JPEG, in time, at the right size."""
         self._drain()
         await ws.send_json({"type": "screenshot", "content": ""})
         try:
@@ -343,30 +368,22 @@ class FakeReparo:
         if size is None:
             self._violation("a screenshot reply was not a JPEG")
             return
-        viewport = self._viewport()
-        if viewport is not None and size != viewport:
+        expected = self.screenshot_size()
+        if expected is not None and size != expected:
             self._violation(
                 f"a screenshot reply was {size[0]}x{size[1]}, "
-                + f"not the viewport's {viewport[0]}x{viewport[1]}"
+                + f"not the expected {expected[0]}x{expected[1]}"
             )
 
-    def _active_page(self) -> Page | None:
-        return None if self._context is None else latest_open_page(self._context)
-
-    def _viewport(self) -> tuple[int, int] | None:
-        page = self._active_page()
-        viewport = None if page is None else page.viewport_size
-        return None if viewport is None else (viewport["width"], viewport["height"])
-
     async def _act(self, ws: web.WebSocketResponse, step: Act) -> None:
-        """A screenshot request, then the action, its targets resolved just before sending."""
+        """A screenshot request, then the action, its targets located just before sending."""
         await self._screenshot(ws)
         inputs: dict[str, object] = {}
         if step.target is not None:
-            inputs["start_box"] = await self._resolve(step.target)
+            inputs["start_box"] = await self._point(step.target)
         for name, value in step.inputs.items():
             inputs[name] = (
-                await self._resolve(value) if isinstance(value, Locate) else value
+                await self._point(value) if isinstance(value, DeferredPoint) else value
             )
         self._drain()
         await ws.send_json(
@@ -383,20 +400,11 @@ class FakeReparo:
                 f"no reply to a {step.action_type} action within {ACTION_BUDGET:g} s"
             )
 
-    async def _resolve(self, target: object) -> list[float]:
-        """A literal point as-is, or the centre of a `Locate`'s element on the active page."""
-        if not isinstance(target, Locate):
-            return [float(v) for v in cast("Sequence[float]", target)]
-        page = self._active_page()
-        if page is None:
-            raise RuntimeError(
-                f"{target!r} needs FakeReparo(..., context=...) with an open page"
-            )
-        locator = page.locator(target.selector)
-        box = None if await locator.count() == 0 else await locator.first.bounding_box()
-        if box is None:
-            raise RuntimeError(f"{target!r} matched no visible element")
-        return [box["x"] + box["width"] / 2, box["y"] + box["height"] / 2]
+    async def _point(self, target: Target) -> list[float]:
+        point = (
+            await self.locate(target) if isinstance(target, DeferredPoint) else target
+        )
+        return [float(v) for v in point]
 
     def _drain(self) -> None:
         """Forget replies no step waited on (to `SendRaw` requests), so the next one is ours."""
@@ -404,7 +412,7 @@ class FakeReparo:
             _ = self._incoming.get_nowait()
 
     def _violation(self, problem: str) -> None:
-        testing_log.error("FakeReparo: the robot broke the contract: %s", problem)
+        log.error("FakeReparo: the robot broke the contract: %s", problem)
         self.problems.append(problem)
 
     async def _send_done(
@@ -431,7 +439,7 @@ class FakeReparo:
         _ = await ws.close()
 
 
-def jpeg_size(data: bytes) -> tuple[int, int] | None:
+def jpeg_size(data: bytes) -> Size | None:
     """The (width, height) in a JPEG's start-of-frame header, or None if it isn't a JPEG."""
     if data[:3] != b"\xff\xd8\xff":
         return None
@@ -454,6 +462,14 @@ def _decode_json_text(frame: WSMessage) -> object | None:
         return cast(object, json.loads(cast(str, frame.data)))
     except json.JSONDecodeError:
         return None
+
+
+def _speaks_contract_version(payload: object) -> bool:
+    """Whether `contract_version` is the JSON integer Reparo accepts; `2.0` and `true` aren't."""
+    if not isinstance(payload, dict):
+        return False
+    sent = cast(JsonObject, payload).get("contract_version")
+    return type(sent) is int and sent == CONTRACT_VERSION
 
 
 def _error_locations(exc: ValidationError) -> str:

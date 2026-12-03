@@ -31,6 +31,15 @@ uv add "reparo-playwright-bridge[fake] @ git+https://github.com/TunixR/Playwrigh
 uv run playwright install chromium
 ```
 
+The install also fetches this repo's skills submodule, which is private, and fails without access to
+it. These environment variables make git skip it:
+
+```
+GIT_CONFIG_COUNT=1
+GIT_CONFIG_KEY_0=submodule..agents/reparo-skills.update
+GIT_CONFIG_VALUE_0=none
+```
+
 On a clean Linux machine (a server, a container, CI), Chromium's system libraries are missing.
 Playwright's driver also needs `libatomic1` before it can install anything. On Debian or Ubuntu:
 
@@ -225,7 +234,8 @@ When a Recovery ran, the bridge reports back to Reparo once at the end, with
 ## Logging
 
 The bridge logs to the `reparo_playwright_bridge` logger tree (`.run`, `.recovery`, `.checks`,
-`.report`, `.testing`) and installs only a `NullHandler`: you choose where logs go.
+`.report`) and installs only a `NullHandler`: you choose where logs go.
+FakeReparo logs to `fake_reparo`.
 
 ```python
 logging.basicConfig(level=logging.INFO)
@@ -270,20 +280,11 @@ async def test_a_moved_approve_button_is_recovered(context) -> None:
     assert reparo.reports[0].body == {"success": True}
 ```
 
-Script steps:
-
-| Step | FakeReparo sends |
-|---|---|
-| `Observe()` | A screenshot request |
-| `Act(action_type, target, **inputs)` | A screenshot request, then a Recovery action. `target` is `Locate(selector)` or a literal `[x, y]`; for example `Act("type", content="hello")` |
-| `Continue(event_id, loop_iteration, variables=None, process_finished=False)` | Reparo's answer: continue at that Event and loop pass. `variables=None` echoes the payload's Variables |
-| `Fail(reason)` | A failed Recovery |
-| `SendError(code)` / `SendRaw(frame)` | An `error` frame / any frame as-is |
-| `Silence(seconds)` / `Close()` | Nothing for a while / closes the socket |
-
-Records: `reparo.payloads`, `reparo.replies` (screenshots as `bytes`), `reparo.aborts`,
-`reparo.reports`, plus `reparo.script_exhausted` and `reparo.problems` (contract violations by the
-robot). `Locate` needs `context=`; nothing else in `run()` changes for the fake.
+`Locate` needs `context=`; nothing else in `run()` changes for the fake. The other script steps and
+what `reparo` records are in the [`fake-reparo` README](packages/fake-reparo/README.md): FakeReparo
+is a package of its own, in [`packages/fake-reparo`](packages/fake-reparo), that any Bridge can test
+against without Playwright. `reparo_playwright_bridge.testing` re-exports it and adds `Locate` and
+the viewport size check.
 
 ## The spending-approval example
 

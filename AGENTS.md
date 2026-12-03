@@ -53,7 +53,7 @@ The scopes below are the whole list; the checker reads it from this section.
 - `model`: the Process model export: `_model_export.py`
 - `settings`: `ReparoSettings`: `_settings.py`
 - `logging`: the logger tree and log safety: `_log.py`
-- `testing`: FakeReparo: `testing/`
+- `testing`: FakeReparo: `packages/fake-reparo/`, `testing/`
 - `examples`: `examples/`
 - `guides`: `docs/guides/`
 - `glossary`: `GLOSSARY.md`
@@ -62,6 +62,12 @@ The scopes below are the whole list; the checker reads it from this section.
 - `skills`: the skills submodule, the links to it and this repo's own skills
 - `ci`: `.github/`, `.pre-commit-config.yaml`, `scripts/`
 - `deps`: dependency bumps: `pyproject.toml`, `uv.lock`
+
+## FakeReparo
+
+FakeReparo is its own distribution, `fake-reparo`, in [`packages/fake-reparo`](packages/fake-reparo)
+(a uv workspace member). Other Bridges test against it too, so it never imports Playwright or this
+Bridge: what needs a page goes in `reparo_playwright_bridge.testing`.
 
 ## Tooling
 

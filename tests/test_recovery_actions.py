@@ -557,32 +557,17 @@ async def test_a_locate_that_matches_nothing_fails_loudly(
             )
 
 
-@pytest.mark.parametrize(
-    ("observation", "problem"),
-    [
-        ({"not": "binary"}, "not binary"),
-        (b"\x89PNG\r\n", "not a JPEG"),
-        ("a small JPEG", "not the viewport's 1280x720"),
-    ],
-    ids=["json", "png", "wrong size"],
-)
-async def test_fake_reparo_checks_every_screenshot_reply(
-    context: BrowserContext,
-    site: FixtureServer,
-    observation: bytes | Mapping[str, object] | str,
-    problem: str,
+async def test_fake_reparo_checks_screenshot_replies_against_the_viewport(
+    context: BrowserContext, site: FixtureServer
 ) -> None:
-    if isinstance(observation, str):
-        page = await context.new_page()
-        observation = await page.screenshot(
-            type="jpeg", clip={"x": 0, "y": 0, "width": 100, "height": 50}
-        )
-        await page.close()
-    liar = ScriptedModality(
-        "vision", frozenset({"coordinates"}), observation=observation
+    page = await context.new_page()
+    small = await page.screenshot(
+        type="jpeg", clip={"x": 0, "y": 0, "width": 100, "height": 50}
     )
+    await page.close()
+    liar = ScriptedModality("vision", frozenset({"coordinates"}), observation=small)
 
-    with pytest.raises(FakeReparoError, match=problem):
+    with pytest.raises(FakeReparoError, match="100x50, not the expected 1280x720"):
         _ = await recover_with(
             context, site, [Observe(), Continue("read_status", [])], (liar,)
         )
