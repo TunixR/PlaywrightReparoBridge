@@ -182,20 +182,19 @@ class FakeReparo:
         self.reports.append(Report(recovery_id=recovery_id, body=body))
         return web.Response(status=204)
 
-    async def _recovery_ws(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(max_msg_size=0)
-        _ = await ws.prepare(request)
+    async def _recovery_ws(self, request: web.Request) -> web.StreamResponse:
+        """Refuse a wrong Robot key or agent id with HTTP 403 before accepting, as Reparo does."""
         if request.headers.get(ROBOT_KEY_HEADER) != self.robot_key:
-            log.warning("FakeReparo rejected a robot key (close 1008)")
-            _ = await ws.close(code=1008, message=b"Invalid robot key")
-            return ws
+            log.warning("FakeReparo rejected a robot key (HTTP 403)")
+            return web.Response(status=403)
         if (
             request.path == "/evals/recovery/ws"
             and request.headers.get(AGENT_ID_HEADER) != self.agent_id
         ):
-            log.warning("FakeReparo rejected an agent id (close 1008)")
-            _ = await ws.close(code=1008, message=b"Invalid robot key or agent id")
-            return ws
+            log.warning("FakeReparo rejected an agent id (HTTP 403)")
+            return web.Response(status=403)
+        ws = web.WebSocketResponse(max_msg_size=0)
+        _ = await ws.prepare(request)
         pinger = asyncio.create_task(self._keep_alive(ws))
         try:
             await self._serve(ws)
