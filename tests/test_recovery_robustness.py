@@ -5,7 +5,6 @@
 import asyncio
 import contextlib
 import logging
-import socket
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -14,7 +13,6 @@ from typing import Self
 from urllib.parse import urlsplit
 
 import pytest
-from aiohttp import web
 from playwright.async_api import BrowserContext
 
 from reparo_playwright_bridge import EventContext, ReparoSettings, run
@@ -261,37 +259,19 @@ async def test_a_key_refused_at_the_handshake_is_never_retried(
 ) -> None:
     _ = site.page("/page", PAGE)
     caplog.set_level(logging.DEBUG, logger="reparo_playwright_bridge")
-    handshakes = 0
 
-    async def refuse(_request: web.Request) -> web.Response:
-        nonlocal handshakes
-        handshakes += 1
-        return web.Response(status=403)
-
-    app = web.Application()
-    _ = app.router.add_get("/recovery/robot_exception/ws", refuse)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = int(sock.getsockname()[1])
-        await web.SockSite(runner, sock).start()
-        try:
-            result = await run(
-                approval_process(click_disabled),
-                context=context,
-                reparo=ReparoSettings(
-                    base_url=f"http://127.0.0.1:{port}",
-                    robot_key="not-the-key",
-                    connect_attempts=3,
-                ),
-                case_id=1,
-            )
-        finally:
-            await runner.cleanup()
+    async with FakeReparo([Fail("no")]) as reparo:
+        result = await run(
+            approval_process(click_disabled),
+            context=context,
+            reparo=ReparoSettings(
+                base_url=reparo.url, robot_key="not-the-key", connect_attempts=3
+            ),
+            case_id=1,
+        )
 
     assert result.outcome == "local"
-    assert handshakes == 1
+    assert reparo.payloads == []
     assert not [w for w in warnings_from(caplog, "recovery") if "retrying" in w]
 
 

@@ -42,9 +42,8 @@ _PAYLOAD_REJECTED_CODES = (
     UNSUPPORTED_CONTRACT_VERSION,
     EVAL_VALIDATION_ERROR,
 )
-REJECTED_KEY_CLOSE = 1008
 REJECTED_KEY_STATUS = 403
-"""Reparo closes with 1008 before accepting the socket, which reaches the robot as HTTP 403."""
+"""Reparo refuses a Robot key or agent id with HTTP 403 on the handshake, before accepting."""
 CONNECT_BACKOFF = (1.0, 2.0, 4.0)
 """Seconds before each retry; later retries keep the last value."""
 
@@ -153,9 +152,7 @@ async def recover(
                 timer = _Timer(settings.silence_timeout, settings.recovery_deadline)
                 session = handler.recovering(context, extra)
                 return await _serve(ws, timer, watch, session, recovery, extra)
-            except ConnectionClosed as closed:
-                if closed.rcvd is not None and closed.rcvd.code == REJECTED_KEY_CLOSE:
-                    return Ended.key_rejected(f"close {REJECTED_KEY_CLOSE}", settings)
+            except ConnectionClosed:
                 return Ended.unavailable(
                     "Reparo closed the connection before ending the Recovery"
                 )
