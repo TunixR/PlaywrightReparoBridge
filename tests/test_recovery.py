@@ -88,8 +88,9 @@ async def test_a_ui_failure_sends_one_payload_and_a_failed_recovery_ends_the_run
     assert result.failure.event_id == "click_approve"
     assert len(reparo.payloads) == 1
     payload = reparo.payloads[0]
-    assert payload["contract_version"] == 2
-    assert payload["task_name"] == "approve requests"
+    assert payload["contract_version"] == 3
+    assert payload["process_name"] == "approve requests"
+    assert "task_name" not in payload
     assert payload["platform"] == "playwright"
     assert payload["errored_act"]["event_name"] == "Click Approve"
     assert [e["event_name"] for e in payload["ui_log"]] == ["Open the page"]
@@ -347,7 +348,7 @@ async def test_the_model_defaults_to_bpmn(
     assert reparo.payloads[0]["model"] == p.to_model("bpmn")
 
 
-async def test_entries_name_their_model_event_and_the_recovery_task_is_sent(
+async def test_entries_name_their_task_and_the_recovery_task_is_sent(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -362,8 +363,8 @@ async def test_entries_name_their_model_event_and_the_recovery_task_is_sent(
         )
 
     payload = reparo.payloads[0]
-    assert payload["errored_act"]["model_event_id"] == "click_approve"
-    assert [e["model_event_id"] for e in payload["ui_log"]] == ["open_page"]
+    assert payload["errored_act"]["task_id"] == "click_approve"
+    assert [e["task_id"] for e in payload["ui_log"]] == ["open_page"]
     assert payload["recovery_task"] == "Approve it by hand"
 
 
@@ -516,7 +517,7 @@ async def test_a_failed_report_logs_a_warning_and_keeps_the_outcome(
         "content": {
             "success": False,
             "process_finished": False,
-            "continue_from_model_event_id": None,
+            "continue_from_task_id": None,
             "loop_iteration": [],
             "variables": {},
         },

@@ -80,7 +80,7 @@ async def test_a_click_logs_one_click_entry_with_its_target_group_states_and_app
         "activity_name": "Do the work",
         "event_id": "2",
         "event_name": "Step 1",
-        "model_event_id": "step_1",
+        "task_id": "step_1",
         "action_type": "click",
         "application": "Spending",
         "input": None,
@@ -447,15 +447,21 @@ async def test_logged_events_number_up_through_the_run_with_one_pass_suffix_per_
         )
 
     payload = reparo.payloads[0]
-    assert [(e["event_id"], e["event_name"]) for e in payload["ui_log"]] == [
-        ("1", "Open the list"),
-        ("2", "Read the cell #0#0"),
-        ("3", "Read the cell #0#1"),
-        ("4", "Read the cell #1#0"),
+    assert [
+        (e["task_id"], e["event_id"], e["event_name"]) for e in payload["ui_log"]
+    ] == [
+        ("open_list", "1", "Open the list"),
+        ("read_cell", "2", "Read the cell #0#0"),
+        ("read_cell", "3", "Read the cell #0#1"),
+        ("read_cell", "4", "Read the cell #1#0"),
     ]
     assert {e["activity_id"] for e in payload["ui_log"][1:]} == {"read_a_cell"}
     errored = payload["errored_act"]
-    assert (errored["event_id"], errored["event_name"]) == ("5", "Read the cell #1#1")
+    assert (errored["task_id"], errored["event_id"], errored["event_name"]) == (
+        "read_cell",
+        "5",
+        "Read the cell #1#1",
+    )
 
 
 # -------------------------------------------------------------------------------------- state placeholders

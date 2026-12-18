@@ -69,7 +69,7 @@ async def test_an_eval_result_continues_the_run_and_reports_its_exception_id(
         "content": {
             "success": True,
             "process_finished": False,
-            "continue_from_model_event_id": "read_status",
+            "continue_from_task_id": "read_status",
             "loop_iteration": [],
             "variables": {},
         },

@@ -60,13 +60,13 @@ _SILENT.disabled = True
 
 
 class ContinuationContent(BaseModel):
-    """`done.content`: the Continuation, by Event id and loop pass (Reparo#230 / #231)."""
+    """`done.content`: the Continuation, by Task id and loop pass (Reparo#230 / #231)."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore", strict=True)
 
     success: bool
     process_finished: bool
-    continue_from_model_event_id: str | None
+    continue_from_task_id: str | None
     loop_iteration: list[int]
     variables: dict[str, object]
 

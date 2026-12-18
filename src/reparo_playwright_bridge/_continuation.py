@@ -164,7 +164,7 @@ def resolve(
 def _locate(
     definition: ProcessDefinition, answer: ContinuationContent
 ) -> tuple[EventNode, tuple[_Block, ...]] | Rejected:
-    event_id = answer.continue_from_model_event_id
+    event_id = answer.continue_from_task_id
     if event_id is None:
         return Rejected(f"{_ANSWER} names no Event and does not finish the Process")
     found = _find(definition.root, event_id, [])

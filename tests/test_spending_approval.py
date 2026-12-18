@@ -39,7 +39,7 @@ async def test_under_the_changed_ui_reparo_recovers_click_approve_and_the_run_co
     assert str(run.result).startswith("completed after Recovery ")
     assert run.reparo is not None
     payload = run.reparo.payloads[0]
-    assert payload["errored_act"]["model_event_id"] == "click_approve"
+    assert payload["errored_act"]["task_id"] == "click_approve"
     assert payload["errored_act"]["event_name"] == "Click Approve #0"
     assert [entry["event_name"] for entry in payload["ui_log"]] == [
         "Open the requests page",

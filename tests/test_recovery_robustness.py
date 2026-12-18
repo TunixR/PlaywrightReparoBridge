@@ -111,7 +111,7 @@ async def test_a_drop_before_done_is_unavailable_and_never_reconnects(
 _CONTENT = {
     "success": True,
     "process_finished": True,
-    "continue_from_model_event_id": None,
+    "continue_from_task_id": None,
     "loop_iteration": [],
     "variables": {},
 }
