@@ -34,10 +34,10 @@ def event_name(task: TaskNode, passes: tuple[int, ...]) -> str:
 class Event:
     """One entry of the UI log: an Event that ended, and the one logged call it is recorded as.
 
-    `number` is its Event id; `task` is the Task it performed, in the loop passes `passes`.
+    `task` is the Task it performed, in the loop passes `passes`.
     """
 
-    number: int
+    event_id: int
     task: TaskNode
     passes: tuple[int, ...]
     application: str | None
@@ -65,7 +65,7 @@ class Event:
 class ErroredActivity:
     """The failing Event, with the call it attempted; `task` is the Task it performed."""
 
-    number: int
+    event_id: int
     task: TaskNode
     passes: tuple[int, ...]
     application: str | None
@@ -92,7 +92,7 @@ def _masked(task: TaskNode, value: str | None) -> str | None:
 
 def _common(
     case_id: str | int,
-    number: int,
+    event_id: int,
     task: TaskNode,
     passes: tuple[int, ...],
 ) -> JsonObject:
@@ -100,7 +100,7 @@ def _common(
         "case_id": str(case_id),
         "activity_id": task.activity.id,
         "activity_name": task.activity.name,
-        "event_id": str(number),
+        "event_id": str(event_id),
         "event_name": event_name(task, passes),
         "task_id": task.id,
     }
@@ -118,7 +118,7 @@ def build_payload(
     """The Recovery payload, in contract version 3 of Reparo's robot contract."""
     entries: list[JsonObject] = [
         {
-            **_common(case_id, event.number, event.task, event.passes),
+            **_common(case_id, event.event_id, event.task, event.passes),
             "action_type": event.call.action_type,
             "application": event.application,
             "input": _masked(event.task, event.call.input),
@@ -131,7 +131,7 @@ def build_payload(
         for event in ui_log
     ]
     errored_act: JsonObject = {
-        **_common(case_id, errored.number, errored.task, errored.passes),
+        **_common(case_id, errored.event_id, errored.task, errored.passes),
         "action_type": errored.attempted.action_type,
         "application": errored.application,
         "input": _masked(errored.task, errored.attempted.input),

@@ -67,16 +67,13 @@ class _EventRun:
 
     task: TaskNode
     passes: Passes
+    name: str
+    """The Event as log lines name it, by Task id and pass: `click_approve #0`."""
     extra: dict[str, object]
     """The log line extras: case, Task id, pass list, Activity."""
     snapshot: Variables
     """The Variables as the Event started."""
     recorder: Recorder
-
-    @property
-    def name(self) -> str:
-        """The Event as log lines name it, by Task id and pass: `click_approve #0`."""
-        return self.task.id + pass_suffix(self.passes)
 
 
 class _LocalFailure(Exception):
@@ -161,9 +158,9 @@ class _Run:
         self._ui_log: list[Event] = []
         """Every Event logged since run start, oldest first."""
 
-        self._last_number: int = 0
+        self._last_event_id: int = 0
         """The last Event id taken. The Errored activity takes one too, so the Task a Continuation
-        resumes at yields a new Event, with the next number."""
+        resumes at yields a new Event, with the next Event id."""
 
         self._entered: tuple[Activity, Passes] | None = None
         """The Activity and pass of the last Event, to log each Activity entered once per pass."""
@@ -219,9 +216,9 @@ class _Run:
         """A failure after the Continuation is `continuation_failed`, whatever its kind."""
         return "local" if self._recovery_id is None else "continuation_failed"
 
-    def _next_number(self) -> int:
-        self._last_number += 1
-        return self._last_number
+    def _next_event_id(self) -> int:
+        self._last_event_id += 1
+        return self._last_event_id
 
     async def _sequence(
         self,
@@ -368,7 +365,7 @@ class _Run:
             )
         name = task.id + pass_suffix(passes)
         running = _EventRun(
-            task, passes, extra, copy.deepcopy(variables), Recorder(name)
+            task, passes, name, extra, copy.deepcopy(variables), Recorder(name)
         )
         run_log.debug("Event %s started", name, extra=extra)
         started = time.monotonic()
@@ -379,11 +376,11 @@ class _Run:
         except Exception as exc:  # noqa: BLE001  # every raise is classified, never re-raised
             return await self._event_failed(running, exc)
         event = Event(
-            self._next_number(), task, passes, running.recorder.application, call
+            self._next_event_id(), task, passes, running.recorder.application, call
         )
         self._ui_log.append(event)
         run_log.debug(
-            "Event %d logged: %s", event.number, event.describe(), extra=extra
+            "Event %d logged: %s", event.event_id, event.describe(), extra=extra
         )
         run_log.debug(
             "Event %s ended in %.0f ms",
@@ -449,7 +446,7 @@ class _Run:
             extra=extra,
         )
         errored = ErroredActivity(
-            self._next_number(),
+            self._next_event_id(),
             running.task,
             running.passes,
             running.recorder.application,
