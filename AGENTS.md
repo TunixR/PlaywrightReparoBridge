@@ -46,7 +46,7 @@ a cross-cutting change. Example: `docs(glossary): keep only Playwright terms`.
 The scopes below are the whole list; the checker reads it from this section.
 
 - `process`: authoring a Process: `_process.py`, `_definition.py`, `_context.py`
-- `run`: the engine and what an Event records: `_run.py`, `_recording.py`, `_logged_calls.py`,
+- `run`: the engine and what a Task records: `_run.py`, `_recording.py`, `_logged_calls.py`,
   `_state_reads.py`, `_classify.py`, `_checks.py`, `_continuation.py`, `_result.py`
 - `recovery`: the Recovery and the wire: `_recovery.py`, `_protocol.py`, `_payload.py`,
   `_report.py`, `_modality.py`, `_vision.py`, `_dom.py`, `_jpeg.py`, `_keys.py`
