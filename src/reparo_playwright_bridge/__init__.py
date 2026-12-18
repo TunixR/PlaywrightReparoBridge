@@ -3,7 +3,7 @@
 from reparo_playwright_bridge import (
     _log as _log,  # installs the logger tree's NullHandler
 )
-from reparo_playwright_bridge._context import CheckContext, EventContext
+from reparo_playwright_bridge._context import CheckContext, TaskContext
 from reparo_playwright_bridge._dom import DomModality
 from reparo_playwright_bridge._modality import Modality
 from reparo_playwright_bridge._process import Process
@@ -15,12 +15,12 @@ from reparo_playwright_bridge._vision import VisionModality
 __all__ = [
     "CheckContext",
     "DomModality",
-    "EventContext",
     "Failure",
     "Modality",
     "Process",
     "ReparoSettings",
     "RunResult",
+    "TaskContext",
     "VisionModality",
     "run",
 ]

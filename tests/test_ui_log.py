@@ -1,6 +1,6 @@
 # pyright: reportAny=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportUnknownMemberType=false, reportExplicitAny=false
 # (FakeReparo records payloads as decoded JSON, whose values are any JSON.)
-"""The complete UI log: what `reparo.payloads[0]` carries for each Logged event and the Errored activity."""
+"""The complete UI log: what `reparo.payloads[0]` carries for each Event and the Errored activity."""
 
 import contextlib
 import logging
@@ -11,14 +11,14 @@ from typing import Any
 import pytest
 from playwright.async_api import BrowserContext, Page, expect
 
-from reparo_playwright_bridge import EventContext, Process, ReparoSettings, run
+from reparo_playwright_bridge import Process, ReparoSettings, TaskContext, run
 from reparo_playwright_bridge.testing import Fail, FakeReparo
 from tests.fixture_server import FixtureServer
 
-Body = Callable[[EventContext], Awaitable[None]]
+Body = Callable[[TaskContext], Awaitable[None]]
 
 
-async def _fail(ctx: EventContext) -> None:
+async def _fail(ctx: TaskContext) -> None:
     ctx.fail("Stop here.")
 
 
@@ -28,16 +28,16 @@ async def recorded(
     secret: bool = False,
     case_id: str | int = "case-1",
 ) -> dict[str, Any]:
-    """Run one Event per body (the last one should fail) and return the one payload Reparo got."""
+    """Run one Task per body (the last one should fail) and return the one payload Reparo got."""
     p = Process("ui log")
     with p.activity("Do the work"):
         for index, body in enumerate(bodies):
 
-            async def fn(ctx: EventContext, body: Body = body) -> None:
+            async def fn(ctx: TaskContext, body: Body = body) -> None:
                 await body(ctx)
 
             fn.__name__ = f"step_{index}"
-            _ = p.event(f"Step {index}", secret=secret)(fn)
+            _ = p.task(f"Step {index}", secret=secret)(fn)
     async with FakeReparo([Fail("no")]) as reparo:
         _ = await run(
             p,
@@ -63,10 +63,10 @@ async def test_a_click_logs_one_click_entry_with_its_target_group_states_and_app
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def open_form(ctx: EventContext) -> None:
+    async def open_form(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def approve(ctx: EventContext) -> None:
+    async def approve(ctx: TaskContext) -> None:
         await ctx.page.get_by_role("button", name="Approve").click()
 
     payload = await recorded(context, open_form, approve, _fail, case_id=7)
@@ -92,12 +92,12 @@ async def test_a_click_logs_one_click_entry_with_its_target_group_states_and_app
 
 
 async def run_local(context: BrowserContext, reparo: ReparoSettings, body: Body) -> str:
-    """Run one Event that should end the run local, and return the reason."""
+    """Run one Task that should end the run local, and return the reason."""
     p = Process("ui log")
     with p.activity("Do the work"):
 
-        @p.event("Do it")
-        async def do_it(ctx: EventContext) -> None:
+        @p.task("Do it")
+        async def do_it(ctx: TaskContext) -> None:
             await body(ctx)
 
     result = await run(p, context=context, reparo=reparo, case_id=1)
@@ -106,7 +106,7 @@ async def run_local(context: BrowserContext, reparo: ReparoSettings, body: Body)
     return result.reason
 
 
-# ------------------------------------------------------------------------------- one action per Event
+# ------------------------------------------------------------------------------- one action per Task
 
 
 async def test_a_second_action_is_a_process_bug_raised_before_it_runs(
@@ -114,7 +114,7 @@ async def test_a_second_action_is_a_process_bug_raised_before_it_runs(
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def two_actions(ctx: EventContext) -> None:
+    async def two_actions(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
         await ctx.page.get_by_role("button", name="Approve").click()
 
@@ -125,12 +125,12 @@ async def test_a_second_action_is_a_process_bug_raised_before_it_runs(
     assert await context.pages[0].get_by_role("button").inner_text() == "Approve"
 
 
-async def test_a_second_action_the_event_swallows_is_still_a_process_bug(
+async def test_a_second_action_the_task_swallows_is_still_a_process_bug(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def swallow(ctx: EventContext) -> None:
+    async def swallow(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
         with contextlib.suppress(Exception):
             await ctx.page.get_by_role("button").click()
@@ -140,14 +140,14 @@ async def test_a_second_action_the_event_swallows_is_still_a_process_bug(
     assert "second action" in reason
 
 
-async def test_an_event_with_no_logged_call_is_a_process_bug(
+async def test_a_task_with_no_logged_call_is_a_process_bug(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     url = site.page("/form", FORM)
     page = await context.new_page()
     _ = await page.goto(url)
 
-    async def only_checks(ctx: EventContext) -> None:
+    async def only_checks(ctx: TaskContext) -> None:
         _ = await ctx.page.get_by_role("button").is_visible()
         _ = await ctx.page.get_by_role("button").count()
         ctx.vars["seen"] = True
@@ -158,7 +158,7 @@ async def test_an_event_with_no_logged_call_is_a_process_bug(
     assert "no logged call" in reason
 
 
-# --------------------------------------------------------------------------------------- read Events
+# --------------------------------------------------------------------------------------- read Tasks
 
 LIST = """
 <title>Requests</title>
@@ -168,15 +168,15 @@ LIST = """
 """
 
 
-async def test_an_event_with_no_action_logs_one_read_entry_from_its_last_read(
+async def test_a_task_with_no_action_logs_one_read_entry_from_its_last_read(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     url = site.page("/list", LIST)
 
-    async def open_list(ctx: EventContext) -> None:
+    async def open_list(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def read_two(ctx: EventContext) -> None:
+    async def read_two(ctx: TaskContext) -> None:
         _ = await ctx.page.locator("#total").inner_text()
         ctx.vars["amount"] = await ctx.page.locator(".amount").text_content()
 
@@ -196,7 +196,7 @@ async def test_a_read_after_the_action_does_not_replace_the_action(
 ) -> None:
     url = site.page("/list", LIST)
 
-    async def navigate_then_read(ctx: EventContext) -> None:
+    async def navigate_then_read(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
         _ = await ctx.page.locator("#total").inner_text()
 
@@ -309,10 +309,10 @@ async def test_every_logged_call_is_recorded_with_its_action_type_and_input(
 ) -> None:
     url = site.page("/controls", CONTROLS)
 
-    async def open_controls(ctx: EventContext) -> None:
+    async def open_controls(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def do(ctx: EventContext) -> None:
+    async def do(ctx: TaskContext) -> None:
         _ = await call(ctx.page)
 
     payload = await recorded(context, open_controls, do, _fail)
@@ -326,10 +326,10 @@ async def test_calls_the_spec_never_logs_are_not_recorded(
 ) -> None:
     url = site.page("/controls", CONTROLS)
 
-    async def open_controls(ctx: EventContext) -> None:
+    async def open_controls(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def checks_then_click(ctx: EventContext) -> None:
+    async def checks_then_click(ctx: TaskContext) -> None:
         button = ctx.page.locator("#b")
         _ = await button.is_visible()
         _ = await button.is_enabled()
@@ -349,13 +349,13 @@ async def test_a_scroll_gives_its_scrollable_ancestor_and_the_offsets_before_and
 ) -> None:
     url = site.page("/controls", CONTROLS)
 
-    async def open_controls(ctx: EventContext) -> None:
+    async def open_controls(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def scroll(ctx: EventContext) -> None:
+    async def scroll(ctx: TaskContext) -> None:
         await ctx.page.locator("#far").scroll_into_view_if_needed()
 
-    async def wheel(ctx: EventContext) -> None:
+    async def wheel(ctx: TaskContext) -> None:
         await ctx.page.mouse.wheel(0, 100)
 
     payload = await recorded(context, open_controls, scroll, wheel, _fail)
@@ -377,10 +377,10 @@ async def test_goto_gives_the_url_as_target_and_the_urls_before_and_after_as_sta
     first = site.page("/first", "<title>First</title>")
     second = site.page("/second", "<title>Second</title>")
 
-    async def open_first(ctx: EventContext) -> None:
+    async def open_first(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(first)
 
-    async def open_second(ctx: EventContext) -> None:
+    async def open_second(ctx: TaskContext) -> None:
         _ = await ctx.page.goto("/second")
 
     payload = await recorded(context, open_first, open_second, _fail)
@@ -397,10 +397,10 @@ async def test_the_application_falls_back_to_the_url_host_and_the_group_to_root(
 ) -> None:
     url = site.page("/bare", "<button>Go</button>")
 
-    async def open_bare(ctx: EventContext) -> None:
+    async def open_bare(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def click(ctx: EventContext) -> None:
+    async def click(ctx: TaskContext) -> None:
         await ctx.page.get_by_role("button").click()
 
     payload = await recorded(context, open_bare, click, _fail)
@@ -414,15 +414,15 @@ async def test_the_application_falls_back_to_the_url_host_and_the_group_to_root(
 # ------------------------------------------------------------------------------------ names and numbers
 
 
-async def test_logged_events_number_up_through_the_run_with_one_pass_suffix_per_loop(
+async def test_a_task_in_a_loop_yields_one_event_per_pass_numbered_through_the_run(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     url = site.page("/list", LIST)
     p = Process("nested")
     with p.activity("Open"):
 
-        @p.event("Open the list")
-        async def open_list(ctx: EventContext) -> None:
+        @p.task("Open the list")
+        async def open_list(ctx: TaskContext) -> None:
             _ = await ctx.page.goto(url)
 
     with (
@@ -431,8 +431,8 @@ async def test_logged_events_number_up_through_the_run_with_one_pass_suffix_per_
         p.activity("Read a cell"),
     ):
 
-        @p.event("Read the cell")
-        async def read_cell(ctx: EventContext) -> None:
+        @p.task("Read the cell")
+        async def read_cell(ctx: TaskContext) -> None:
             if (ctx.vars["row"], ctx.vars["col"]) == ("b", 1):
                 ctx.fail("The cell is missing.")
             _ = await ctx.page.locator("#total").inner_text()
@@ -485,7 +485,7 @@ async def states_of(
 ) -> dict[str, Any]:
     url = site.page("/states", STATES.replace("LONG", "x" * 300))
 
-    async def open_states(ctx: EventContext) -> None:
+    async def open_states(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
     payload = await recorded(context, open_states, body, _fail)
@@ -495,7 +495,7 @@ async def states_of(
 async def test_an_element_removed_by_the_action_gives_no_longer_on_screen(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    async def remove(ctx: EventContext) -> None:
+    async def remove(ctx: TaskContext) -> None:
         await ctx.page.locator("#gone").click()
 
     entry = await states_of(context, site, remove)
@@ -508,7 +508,7 @@ async def test_an_element_removed_by_the_action_gives_no_longer_on_screen(
 async def test_a_state_that_cannot_be_read_in_500_ms_gives_a_placeholder_and_the_event_goes_on(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    async def click_late(ctx: EventContext) -> None:
+    async def click_late(ctx: TaskContext) -> None:
         await ctx.page.locator("#late").click()
 
     entry = await states_of(context, site, click_late)
@@ -521,7 +521,7 @@ async def test_a_state_that_cannot_be_read_in_500_ms_gives_a_placeholder_and_the
 async def test_a_current_state_that_cannot_be_read_gives_its_placeholder(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    async def twin(ctx: EventContext) -> None:
+    async def twin(ctx: TaskContext) -> None:
         await ctx.page.locator("#twin").click()  # now two elements match: strict mode
 
     entry = await states_of(context, site, twin)
@@ -533,7 +533,7 @@ async def test_a_current_state_that_cannot_be_read_gives_its_placeholder(
 async def test_states_are_cut_at_200_characters(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    async def read_long(ctx: EventContext) -> None:
+    async def read_long(ctx: TaskContext) -> None:
         _ = await ctx.page.locator("#long").inner_text()
 
     entry = await states_of(context, site, read_long)
@@ -544,19 +544,19 @@ async def test_states_are_cut_at_200_characters(
 # ------------------------------------------------------------------------------------- the Errored activity
 
 
-async def _click_missing(ctx: EventContext) -> None:
+async def _click_missing(ctx: TaskContext) -> None:
     await ctx.page.locator("#missing").click(timeout=300)
 
 
-async def _fill_missing(ctx: EventContext) -> None:
+async def _fill_missing(ctx: TaskContext) -> None:
     await ctx.page.locator("#missing").fill("Ana", timeout=300)
 
 
-async def _read_missing(ctx: EventContext) -> None:
+async def _read_missing(ctx: TaskContext) -> None:
     _ = await ctx.page.locator("#missing").inner_text(timeout=300)
 
 
-async def _click_then_expect(ctx: EventContext) -> None:
+async def _click_then_expect(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button").click()
     await expect(ctx.page.get_by_role("button")).to_have_text("Nope", timeout=300)
 
@@ -580,7 +580,7 @@ async def test_the_errored_activity_takes_the_next_number_and_the_attempted_call
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def open_form(ctx: EventContext) -> None:
+    async def open_form(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
     payload = await recorded(context, open_form, body)
@@ -596,15 +596,15 @@ async def test_the_errored_activity_takes_the_next_number_and_the_attempted_call
 # ----------------------------------------------------------------------------------------------- secrets
 
 
-async def test_a_secret_events_input_and_states_are_masked_in_the_ui_log_and_errored_act(
+async def test_a_secret_tasks_input_and_states_are_masked_in_the_ui_log_and_errored_act(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def open_form(ctx: EventContext) -> None:
+    async def open_form(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def type_password(ctx: EventContext) -> None:
+    async def type_password(ctx: TaskContext) -> None:
         await ctx.page.locator("#amount").fill("hunter2")
 
     payload = await recorded(
@@ -625,15 +625,15 @@ async def test_a_secret_events_input_and_states_are_masked_in_the_ui_log_and_err
 # ----------------------------------------------------------------------------------------------- logging
 
 
-async def test_each_logged_event_is_logged_at_debug_with_typed_text_as_its_length(
+async def test_each_event_is_logged_at_debug_with_typed_text_as_its_length(
     context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     url = site.page("/form", FORM)
 
-    async def open_form(ctx: EventContext) -> None:
+    async def open_form(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def type_amount(ctx: EventContext) -> None:
+    async def type_amount(ctx: TaskContext) -> None:
         await ctx.page.locator("#amount").fill("tops3cret")
 
     caplog.set_level(logging.DEBUG, logger="reparo_playwright_bridge")
@@ -642,14 +642,14 @@ async def test_each_logged_event_is_logged_at_debug_with_typed_text_as_its_lengt
     logged = [
         r
         for r in caplog.records
-        if r.levelno == logging.DEBUG and r.getMessage().startswith("Logged event ")
+        if r.levelno == logging.DEBUG and " logged: " in r.getMessage()
     ]
     assert len(logged) == 2
     message = logged[1].getMessage()
-    assert message.startswith("Logged event 2: Step 1 (type on 'Amount'")
+    assert message.startswith("Event 2 logged: Step 1 (type on 'Amount'")
     assert "9 characters" in message
     assert all("tops3cret" not in r.getMessage() for r in caplog.records)
-    assert logged[1].__dict__["event_id"] == "step_1"
+    assert logged[1].__dict__["task_id"] == "step_1"
 
 
 async def test_a_checkbox_state_is_whether_it_is_checked(
@@ -657,10 +657,10 @@ async def test_a_checkbox_state_is_whether_it_is_checked(
 ) -> None:
     url = site.page("/controls", CONTROLS)
 
-    async def open_controls(ctx: EventContext) -> None:
+    async def open_controls(ctx: TaskContext) -> None:
         _ = await ctx.page.goto(url)
 
-    async def agree(ctx: EventContext) -> None:
+    async def agree(ctx: TaskContext) -> None:
         await ctx.page.get_by_label("Agree").check()
 
     payload = await recorded(context, open_controls, agree, _fail)

@@ -19,7 +19,7 @@ from reparo_playwright_bridge._classify import (
     classify,
     classify_outside_event,
 )
-from reparo_playwright_bridge._context import EventContext, Variables, active_page
+from reparo_playwright_bridge._context import TaskContext, Variables, active_page
 from reparo_playwright_bridge._continuation import (
     HookCrashed,
     Rejected,
@@ -29,10 +29,10 @@ from reparo_playwright_bridge._continuation import (
 )
 from reparo_playwright_bridge._definition import (
     Activity,
-    EventNode,
     LoopNode,
     ProcessDefinition,
     SequenceNode,
+    TaskNode,
     XorArm,
     XorNode,
 )
@@ -40,7 +40,7 @@ from reparo_playwright_bridge._log import recovery_log, run_log
 from reparo_playwright_bridge._modality import Modality
 from reparo_playwright_bridge._payload import (
     ErroredActivity,
-    LoggedEvent,
+    Event,
     build_payload,
     pass_suffix,
 )
@@ -63,20 +63,20 @@ _Stop = RunResult | Resume
 
 @dataclass(frozen=True)
 class _EventRun:
-    """One Event as it runs: what its failure path and its Recovery need."""
+    """One Event as it runs (its Task, in its loop passes): what its failure path and its Recovery need."""
 
-    event: EventNode
+    task: TaskNode
     passes: Passes
     extra: dict[str, object]
-    """The log line extras: case, Event id, pass list, Activity."""
+    """The log line extras: case, Task id, pass list, Activity."""
     snapshot: Variables
     """The Variables as the Event started."""
     recorder: Recorder
 
     @property
     def name(self) -> str:
-        """The Event as log lines name it: `click_approve #0`."""
-        return self.event.id + pass_suffix(self.passes)
+        """The Event as log lines name it, by Task id and pass: `click_approve #0`."""
+        return self.task.id + pass_suffix(self.passes)
 
 
 class _LocalFailure(Exception):
@@ -158,15 +158,15 @@ class _Run:
         self.case_id: CaseId = case_id
         self.handler: RecoveryHandler = handler
 
-        self._ui_log: list[LoggedEvent] = []
-        """Every Logged event since run start, oldest first."""
+        self._ui_log: list[Event] = []
+        """Every Event logged since run start, oldest first."""
 
         self._last_number: int = 0
-        """The last Logged-event number taken. The Errored activity takes one too, so the Event a
-        Continuation resumes at is a new Logged event with the next number."""
+        """The last Event id taken. The Errored activity takes one too, so the Task a Continuation
+        resumes at yields a new Event, with the next number."""
 
         self._entered: tuple[Activity, Passes] | None = None
-        """The Activity and pass of the last Event run, to log each Activity entered once per pass."""
+        """The Activity and pass of the last Event, to log each Activity entered once per pass."""
 
         self._recovery_id: str | None = None
         """The id of the run's one Recovery, once Reparo answered with a Continuation."""
@@ -193,10 +193,10 @@ class _Run:
     async def _walk(self, variables: Variables) -> RunResult:
         stop = await self._sequence(self.definition.root, variables, ())
         if isinstance(stop, Resume):
-            # The run's one Recovery is over: start again at the Event Reparo named.
+            # The run's one Recovery is over: start again at the Task Reparo named.
             variables = stop.variables
             stop = (
-                None  # process_finished: no more Events, only the Completion checks
+                None  # process_finished: no more Tasks, only the Completion checks
                 if stop.target is None
                 else await self._sequence(
                     self.definition.root, variables, (), start=stop.target
@@ -239,8 +239,8 @@ class _Run:
                     continue
                 enter, start = start, None
             match node:
-                case EventNode():
-                    failure = await self._event(node, variables, passes)
+                case TaskNode():
+                    failure = await self._task(node, variables, passes)
                 case LoopNode():
                     failure = await self._loop(node, variables, passes, enter)
                 case XorNode():
@@ -348,41 +348,42 @@ class _Run:
             self._local_outcome, f"{FailureKind.PROCESS_BUG.value}: {where}: {summary}"
         )
 
-    async def _event(
-        self, event: EventNode, variables: Variables, passes: Passes
+    async def _task(
+        self, task: TaskNode, variables: Variables, passes: Passes
     ) -> _Stop | None:
+        """Perform `task` once, in `passes`: one Event."""
         extra: dict[str, object] = {
             "case_id": self.case_id,
-            "event_id": event.id,
+            "task_id": task.id,
             "loop_iteration": list(passes),
-            "activity_id": event.activity.id,
+            "activity_id": task.activity.id,
         }
-        if self._entered != (event.activity, passes):
-            self._entered = (event.activity, passes)
+        if self._entered != (task.activity, passes):
+            self._entered = (task.activity, passes)
             run_log.info(
                 "Activity %s entered%s",
-                event.activity.name,
+                task.activity.name,
                 pass_suffix(passes),
                 extra=extra,
             )
-        name = event.id + pass_suffix(passes)
+        name = task.id + pass_suffix(passes)
         running = _EventRun(
-            event, passes, extra, copy.deepcopy(variables), Recorder(name)
+            task, passes, extra, copy.deepcopy(variables), Recorder(name)
         )
         run_log.debug("Event %s started", name, extra=extra)
         started = time.monotonic()
         try:
             page = await running.recorder.open(await active_page(self.context))
-            await event.fn(EventContext(page, variables))
+            await task.fn(TaskContext(page, variables))
             call = running.recorder.finish()
         except Exception as exc:  # noqa: BLE001  # every raise is classified, never re-raised
             return await self._event_failed(running, exc)
-        logged = LoggedEvent(
-            self._next_number(), event, passes, running.recorder.application, call
+        event = Event(
+            self._next_number(), task, passes, running.recorder.application, call
         )
-        self._ui_log.append(logged)
+        self._ui_log.append(event)
         run_log.debug(
-            "Logged event %d: %s", logged.number, logged.describe(), extra=extra
+            "Event %d logged: %s", event.number, event.describe(), extra=extra
         )
         run_log.debug(
             "Event %s ended in %.0f ms",
@@ -393,12 +394,12 @@ class _Run:
         return None
 
     async def _event_failed(self, running: _EventRun, exc: Exception) -> _Stop:
-        event, name, extra = running.event, running.name, running.extra
+        task, name, extra = running.task, running.name, running.extra
         classified = classify(exc)
         outcome = self._local_outcome
         # Where the run failed; `RunResult.failed` gives it the type of the outcome it ends with.
         failure = Failure(
-            type=outcome, event_id=event.id, loop_iteration=list(running.passes)
+            type=outcome, task_id=task.id, loop_iteration=list(running.passes)
         )
         if classified.kind is not FailureKind.UI:
             run_log.error(
@@ -413,13 +414,13 @@ class _Run:
         failure.error_code = classified.error_code
         failure.error_description = classified.summary
         run_log.debug("Event %s failed: UI failure", name, exc_info=exc, extra=extra)
-        # An Event can't opt back into Recovery inside an opted-out Activity.
+        # A Task can't opt back into Recovery inside an opted-out Activity.
         if self._recovery_id is not None:
             why = "the run already had its one Recovery"
-        elif not event.activity.recoverable:
-            why = f"Activity {event.activity.name!r} is not recoverable"
-        elif not event.recoverable:
-            why = f"Event {event.id} is not recoverable"
+        elif not task.activity.recoverable:
+            why = f"Activity {task.activity.name!r} is not recoverable"
+        elif not task.recoverable:
+            why = f"Task {task.id} is not recoverable"
         else:
             return await self._recover(running, failure)
         run_log.warning(
@@ -449,7 +450,7 @@ class _Run:
         )
         errored = ErroredActivity(
             self._next_number(),
-            running.event,
+            running.task,
             running.passes,
             running.recorder.application,
             running.recorder.attempted,
@@ -524,7 +525,7 @@ class _Run:
             where = "the Process is finished"
         else:
             passes = tuple(content.loop_iteration)
-            where = f"resuming at Event {resolved.target.event.id}{pass_suffix(passes)}"
+            where = f"resuming at Task {resolved.target.task.id}{pass_suffix(passes)}"
         recovery_log.info(
             "Continuation: %s; %s",
             where,

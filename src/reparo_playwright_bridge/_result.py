@@ -32,12 +32,12 @@ class Failure(BaseModel):
     """Where and why a failed run failed.
 
     `type` is a real sub-cause only where one exists (`payload_rejected` or `timeout` under
-    `recovery_unavailable`); otherwise it equals the outcome. `event_id` and `loop_iteration`
-    are None outside an Event.
+    `recovery_unavailable`); otherwise it equals the outcome. `task_id` (the failing Event's Task)
+    and `loop_iteration` are None outside any Event.
     """
 
     type: FailureType
-    event_id: str | None = None
+    task_id: str | None = None
     loop_iteration: list[int] | None = None
     error_code: str | None = None
     error_description: str | None = None
@@ -63,7 +63,7 @@ class RunResult(BaseModel):
     ) -> Self:
         """A failed run. Its failure's `type` is `sub_cause` if given, else the outcome.
 
-        `failure` carries where it failed (Event, pass, error code); its own `type` is replaced.
+        `failure` carries where it failed (Task, pass, error code); its own `type` is replaced.
         Without it, the run failed outside any Event.
         """
         failure_type: FailureType = sub_cause or outcome
@@ -104,8 +104,8 @@ class RunResult(BaseModel):
         if failure is not None:
             if failure.type != self.outcome:
                 line += f"/{failure.type}"
-            if failure.event_id is not None:
-                line += f" at {failure.event_id}"
+            if failure.task_id is not None:
+                line += f" at {failure.task_id}"
                 passes = "".join(f"#{i}" for i in failure.loop_iteration or [])
                 if passes:
                     line += f" {passes}"

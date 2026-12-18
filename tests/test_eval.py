@@ -6,7 +6,7 @@ import uuid
 
 from playwright.async_api import BrowserContext
 
-from reparo_playwright_bridge import EventContext, Process, ReparoSettings, run
+from reparo_playwright_bridge import Process, ReparoSettings, TaskContext, run
 from reparo_playwright_bridge.testing import Continue, FakeReparo, SendError, SendRaw
 from tests.fixture_server import FixtureServer
 
@@ -26,16 +26,16 @@ def approval_process() -> Process:
     p = Process("approve requests")
     with p.activity("Approve the request", recovery_task="Approve it by hand"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             await ctx.page.get_by_role("button", name="Approve").click(timeout=300)
 
-        @p.event("Read the status")
-        async def read_status(ctx: EventContext) -> None:
+        @p.task("Read the status")
+        async def read_status(ctx: TaskContext) -> None:
             ctx.vars["status"] = await ctx.page.locator("#status").text_content()
 
     return p

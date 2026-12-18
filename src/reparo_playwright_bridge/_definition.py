@@ -6,9 +6,9 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from reparo_playwright_bridge._context import CheckContext, EventContext
+from reparo_playwright_bridge._context import CheckContext, TaskContext
 
-EventFn = Callable[[EventContext], Awaitable[None]]
+TaskFn = Callable[[TaskContext], Awaitable[None]]
 CheckFn = Callable[[CheckContext], Awaitable[object]]
 """A Completion check: met is `(True, None)`, unmet is `(False, reason)`; anything else crashes it."""
 
@@ -23,13 +23,13 @@ class Activity:
 
 
 @dataclass(frozen=True)
-class EventNode:
+class TaskNode:
     id: str
-    """The Event id: the function name."""
+    """The Task id: the function name."""
     name: str
     """The grounded name."""
     activity: Activity
-    fn: EventFn
+    fn: TaskFn
     recoverable: bool
     secret: bool
 
@@ -69,7 +69,7 @@ class XorNode:
     arms: list[XorArm] = field(default_factory=list)
 
 
-Node = EventNode | LoopNode | XorNode
+Node = TaskNode | LoopNode | XorNode
 
 ContinuationHook = Callable[
     [Mapping[str, Any], Mapping[str, Any]],  # pyright: ignore[reportExplicitAny]

@@ -9,11 +9,11 @@ from typing import cast
 
 from reparo_playwright_bridge._context import Variables
 from reparo_playwright_bridge._definition import (
-    EventNode,
     LoopNode,
     Node,
     ProcessDefinition,
     SequenceNode,
+    TaskNode,
     XorArm,
     XorNode,
 )
@@ -44,16 +44,16 @@ Enclosing = InLoop | InArm
 
 @dataclass(frozen=True)
 class Target:
-    """An Event to resume at, and the blocks the engine enters to reach it, outermost first."""
+    """A Task to resume at, and the blocks the engine enters to reach it, outermost first."""
 
-    event: EventNode
+    task: TaskNode
     within: tuple[Enclosing, ...] = ()
 
     @property
     def head(self) -> Node:
         """The node of the enclosing sequence the engine starts at."""
         if not self.within:
-            return self.event
+            return self.task
         first = self.within[0]
         return first.loop if isinstance(first, InLoop) else first.xor
 
@@ -74,7 +74,7 @@ class Target:
     @property
     def inner(self) -> Target:
         """This target, seen from inside the block at its head."""
-        return Target(self.event, self.within[1:])
+        return Target(self.task, self.within[1:])
 
 
 @dataclass(frozen=True)
@@ -82,7 +82,7 @@ class Resume:
     """Where the engine resumes, and with which Variables."""
 
     target: Target | None
-    """None when Reparo finished the Process: no more Events run."""
+    """None when Reparo finished the Process: no more Tasks run."""
     variables: Variables
     changed: list[str]
     """The names of the Variables that differ from the failing Event's start snapshot, sorted."""
@@ -117,7 +117,7 @@ def _find(
         if node.id == node_id:
             return node, tuple(around)
         match node:
-            case EventNode():
+            case TaskNode():
                 continue
             case LoopNode():
                 bodies = [(node, node.body)]
@@ -141,7 +141,7 @@ def resolve(
 
     `snapshot` is the failing Event's start snapshot.
     """
-    located: tuple[EventNode, tuple[_Block, ...]] | None = None
+    located: tuple[TaskNode, tuple[_Block, ...]] | None = None
     if not answer.process_finished:
         found = _locate(definition, answer)
         if isinstance(found, Rejected):
@@ -153,8 +153,8 @@ def resolve(
         return HookCrashed(exc)
     target: Target | None = None
     if located is not None:
-        event, around = located
-        entered = _enter(event, around, answer.loop_iteration, variables)
+        task, around = located
+        entered = _enter(task, around, answer.loop_iteration, variables)
         if isinstance(entered, Rejected):
             return entered
         target = entered
@@ -163,38 +163,38 @@ def resolve(
 
 def _locate(
     definition: ProcessDefinition, answer: ContinuationContent
-) -> tuple[EventNode, tuple[_Block, ...]] | Rejected:
-    event_id = answer.continue_from_task_id
-    if event_id is None:
-        return Rejected(f"{_ANSWER} names no Event and does not finish the Process")
-    found = _find(definition.root, event_id, [])
+) -> tuple[TaskNode, tuple[_Block, ...]] | Rejected:
+    task_id = answer.continue_from_task_id
+    if task_id is None:
+        return Rejected(f"{_ANSWER} names no Task and does not finish the Process")
+    found = _find(definition.root, task_id, [])
     if found is None:
-        return Rejected(f"{_ANSWER} names {event_id!r}, which is not an Event id")
+        return Rejected(f"{_ANSWER} names {task_id!r}, which is not a Task id")
     node, around = found
     match node:
         case LoopNode():
-            return Rejected(f"{_ANSWER} names loop {event_id}, not an Event")
+            return Rejected(f"{_ANSWER} names loop {task_id}, not a Task")
         case XorNode():
-            return Rejected(f"{_ANSWER} names gateway {event_id}, not an Event")
-        case EventNode() as event:
+            return Rejected(f"{_ANSWER} names gateway {task_id}, not a Task")
+        case TaskNode() as task:
             pass
     depth = sum(isinstance(block, LoopNode) for block in around)
     passes = answer.loop_iteration
     if len(passes) != depth:
         return Rejected(
-            f"{_ANSWER} gives {len(passes)} loop passes for Event {event_id}, "
+            f"{_ANSWER} gives {len(passes)} loop passes for Task {task_id}, "
             + f"which is inside {depth} loops"
         )
-    return event, around
+    return task, around
 
 
 def _enter(
-    event: EventNode,
+    task: TaskNode,
     around: tuple[_Block, ...],
     passes: list[int],
     variables: Variables,
 ) -> Target | Rejected:
-    """The path to `event` in the named passes, rebinding each loop item Variable on the way.
+    """The path to `task` in the named passes, rebinding each loop item Variable on the way.
 
     A loop list that is missing or not a list is left for the engine, whose binding fails on it
     as a Process bug; the loops inside it are then not checked either.
@@ -219,7 +219,7 @@ def _enter(
                 + f"but {block.over} has {len(items)} items"
             )
         variables[block.as_] = items[pass_]
-    return Target(event, tuple(within))
+    return Target(task, tuple(within))
 
 
 def _decide(

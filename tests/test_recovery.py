@@ -14,10 +14,10 @@ import pytest
 from playwright.async_api import BrowserContext, expect
 
 from reparo_playwright_bridge import (
-    EventContext,
     Process,
     ReparoSettings,
     RunResult,
+    TaskContext,
     run,
 )
 from reparo_playwright_bridge.testing import (
@@ -42,30 +42,30 @@ def settings(reparo: FakeReparo, **overrides: object) -> ReparoSettings:
     )
 
 
-def approval_process(body: Callable[[EventContext], Awaitable[None]]) -> Process:
+def approval_process(body: Callable[[TaskContext], Awaitable[None]]) -> Process:
     """open_page -> click_approve (runs `body`) -> after."""
     p = Process("approve requests")
     with p.activity("Open the requests"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
             ctx.vars["opened"] = True
 
     with p.activity("Approve the request"):
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             await body(ctx)
 
-        @p.event("Click Done")
-        async def after(_ctx: EventContext) -> None:
+        @p.task("Click Done")
+        async def after(_ctx: TaskContext) -> None:
             pass
 
     return p
 
 
-async def _click_disabled(ctx: EventContext) -> None:
+async def _click_disabled(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button", name="Approve").click(timeout=300)
 
 
@@ -85,7 +85,7 @@ async def test_a_ui_failure_sends_one_payload_and_a_failed_recovery_ends_the_run
     assert result.outcome == "recovery_failed"
     assert result.failure is not None
     assert result.failure.type == "recovery_failed"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert len(reparo.payloads) == 1
     payload = reparo.payloads[0]
     assert payload["contract_version"] == 3
@@ -99,12 +99,12 @@ async def test_a_ui_failure_sends_one_payload_and_a_failed_recovery_ends_the_run
 # --------------------------------------------------------------------------- what starts a Recovery
 
 
-async def _click_missing(ctx: EventContext) -> None:
+async def _click_missing(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button", name="Reject").click(timeout=300)
 
 
 async def _click_missing_whose_selector_names_an_infrastructure_failure(
-    ctx: EventContext,
+    ctx: TaskContext,
 ) -> None:
     # The call log repeats the selector; only the error itself decides the class.
     await ctx.page.get_by_text("Target closed: Protocol error, crashed").click(
@@ -112,15 +112,15 @@ async def _click_missing_whose_selector_names_an_infrastructure_failure(
     )
 
 
-async def _click_ambiguous(ctx: EventContext) -> None:
+async def _click_ambiguous(ctx: TaskContext) -> None:
     await ctx.page.locator("button, p").click(timeout=300)
 
 
-async def _failed_expect(ctx: EventContext) -> None:
+async def _failed_expect(ctx: TaskContext) -> None:
     await expect(ctx.page.locator("#status")).to_have_text("approved", timeout=300)
 
 
-async def _declared_failure(ctx: EventContext) -> None:
+async def _declared_failure(ctx: TaskContext) -> None:
     ctx.fail("The request is still pending.", code="RequestStillPending")
 
 
@@ -138,7 +138,7 @@ async def _declared_failure(ctx: EventContext) -> None:
 async def test_a_ui_failure_starts_a_recovery_with_a_short_code_and_one_sentence(
     context: BrowserContext,
     site: FixtureServer,
-    body: Callable[[EventContext], Awaitable[None]],
+    body: Callable[[TaskContext], Awaitable[None]],
 ) -> None:
     _ = site.page("/page", PAGE)
 
@@ -186,11 +186,11 @@ async def test_ctx_fail_sends_its_own_code_and_description(
     assert errored["error_description"] == "The request is still pending."
 
 
-async def _divide_by_zero(ctx: EventContext) -> None:
+async def _divide_by_zero(ctx: TaskContext) -> None:
     ctx.vars["ratio"] = 1 / 0
 
 
-async def _unreachable_service(ctx: EventContext) -> None:
+async def _unreachable_service(ctx: TaskContext) -> None:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = int(s.getsockname()[1])
@@ -207,7 +207,7 @@ async def _unreachable_service(ctx: EventContext) -> None:
 async def test_process_bugs_and_infrastructure_failures_never_reach_reparo(
     context: BrowserContext,
     site: FixtureServer,
-    body: Callable[[EventContext], Awaitable[None]],
+    body: Callable[[TaskContext], Awaitable[None]],
     kind: str,
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -226,25 +226,25 @@ async def test_process_bugs_and_infrastructure_failures_never_reach_reparo(
 # --------------------------------------------------------------------------- opting out
 
 
-def opted_out_process(*, activity: bool, event: bool) -> Process:
+def opted_out_process(*, activity: bool, task: bool) -> Process:
     p = Process("opted out")
     with p.activity("Approve the request", recoverable=activity):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
-        @p.event("Click Approve", recoverable=event)
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve", recoverable=task)
+        async def click_approve(ctx: TaskContext) -> None:
             await _click_disabled(ctx)
 
     return p
 
 
 @pytest.mark.parametrize(
-    ("activity", "event", "why"),
+    ("activity", "task", "why"),
     [
-        (True, False, "Event click_approve is not recoverable"),
+        (True, False, "Task click_approve is not recoverable"),
         (False, True, "Activity 'Approve the request' is not recoverable"),
         (False, False, "Activity 'Approve the request' is not recoverable"),
     ],
@@ -254,7 +254,7 @@ async def test_an_opted_out_ui_failure_ends_local_and_logs_what_would_have_been_
     site: FixtureServer,
     caplog: pytest.LogCaptureFixture,
     activity: bool,
-    event: bool,
+    task: bool,
     why: str,
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -262,7 +262,7 @@ async def test_an_opted_out_ui_failure_ends_local_and_logs_what_would_have_been_
 
     async with FakeReparo([Fail("no")]) as reparo:
         result = await run(
-            opted_out_process(activity=activity, event=event),
+            opted_out_process(activity=activity, task=task),
             context=context,
             reparo=settings(reparo),
             case_id=1,
@@ -291,13 +291,13 @@ def snapshot_process() -> Process:
     p = Process("snapshot", variables={"approval_limit": int})
     with p.activity("Approve the request", recovery_task="Approve it by hand"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
             ctx.vars["opened"] = True
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             ctx.vars["approval_limit"] = 0
             ctx.vars["half_written"] = "yes"
             await _click_disabled(ctx)
@@ -410,7 +410,7 @@ async def test_a_reparo_error_gives_recovery_unavailable(
     assert result.outcome == "recovery_unavailable"
     assert result.failure is not None
     assert result.failure.type == "recovery_unavailable"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert result.recovery_id is None
 
 
@@ -576,7 +576,7 @@ async def test_recovery_milestones_are_logged_at_info_without_secrets(
     model_kb = len(snapshot_process().to_model("bpmn").encode()) / 1000
     assert (
         info[1]
-        == f"payload sent: 1 logged events, model {model_kb:.1f} kB BPMN, 2 variables"
+        == f"payload sent: UI log of 1 Events, model {model_kb:.1f} kB BPMN, 2 variables"
     )
     assert info[2].startswith("done received")
     everything = "\n".join(r.getMessage() for r in caplog.records)

@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 from playwright.async_api import Browser, BrowserContext
 
-from reparo_playwright_bridge import EventContext, Process, ReparoSettings, run
+from reparo_playwright_bridge import Process, ReparoSettings, TaskContext, run
 from tests.fixture_server import FixtureServer
 
 GREETER = """
@@ -21,23 +21,23 @@ GREETER = """
 """
 
 
-async def test_a_sequence_runs_its_events_in_order_and_completes(
+async def test_a_sequence_runs_its_tasks_in_order_and_completes(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     _ = site.page("/greeter", GREETER)
     p = Process("greet")
     with p.activity("Greet someone"):
 
-        @p.event("Open the greeter")
-        async def open_greeter(ctx: EventContext) -> None:
+        @p.task("Open the greeter")
+        async def open_greeter(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/greeter")
 
-        @p.event("Type Ana into Name")
-        async def type_name(ctx: EventContext) -> None:
+        @p.task("Type Ana into Name")
+        async def type_name(ctx: TaskContext) -> None:
             await ctx.page.get_by_label("Name").fill("Ana")
 
-        @p.event("Click Greet")
-        async def click_greet(ctx: EventContext) -> None:
+        @p.task("Click Greet")
+        async def click_greet(ctx: TaskContext) -> None:
             await ctx.page.get_by_role("button", name="Greet").click()
 
     result = await run(p, context=context, reparo=reparo, case_id=1)
@@ -52,17 +52,17 @@ async def test_a_sequence_runs_its_events_in_order_and_completes(
 
 
 def counter_process(variables: dict[str, type] | None = None) -> Process:
-    """Two Events that count through ctx.vars and show the count on the page."""
+    """Two Tasks that count through ctx.vars and show the count on the page."""
     p = Process("count", variables=variables)
     with p.activity("Count"):
 
-        @p.event("Open the counter")
-        async def open_counter(ctx: EventContext) -> None:
+        @p.task("Open the counter")
+        async def open_counter(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/counter")
             ctx.vars["count"] = ctx.vars["start"] + 1
 
-        @p.event("Show the count")
-        async def show_count(ctx: EventContext) -> None:
+        @p.task("Show the count")
+        async def show_count(ctx: TaskContext) -> None:
             ctx.vars["count"] += 1
             await ctx.page.locator("#out").fill(f"{ctx.vars['count']}")
 
@@ -72,7 +72,7 @@ def counter_process(variables: dict[str, type] | None = None) -> Process:
 COUNTER = '<input id="out">'
 
 
-async def test_ctx_vars_start_from_the_given_variables_and_are_shared_across_events(
+async def test_ctx_vars_start_from_the_given_variables_and_are_shared_across_tasks(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     _ = site.page("/counter", COUNTER)
@@ -112,8 +112,8 @@ async def test_missing_or_mistyped_input_variables_end_the_run_local_before_the_
     ran: list[str] = []
     with p.activity("Approve"):
 
-        @p.event("Open the requests page")
-        async def open_requests(_ctx: EventContext) -> None:
+        @p.task("Open the requests page")
+        async def open_requests(_ctx: TaskContext) -> None:
             ran.append("open_requests")
 
     result = await run(
@@ -123,7 +123,7 @@ async def test_missing_or_mistyped_input_variables_end_the_run_local_before_the_
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id is None
+    assert result.failure.task_id is None
     assert result.reason is not None
     assert "input Variable" in result.reason
     for word in expected_in_reason:
@@ -218,26 +218,26 @@ async def test_a_case_id_callable_that_raises_ends_the_run_local(
 
 
 def page_watcher(
-    bodies: list[Callable[[EventContext], Awaitable[None]]], seen: list[str]
+    bodies: list[Callable[[TaskContext], Awaitable[None]]], seen: list[str]
 ) -> Process:
-    """One Event per body; each records the URL of its ctx.page, then runs its body."""
+    """One Task per body; each records the URL of its ctx.page, then runs its body."""
     p = Process("watch")
     with p.activity("Watch pages"):
         for n, body in enumerate(bodies):
 
-            async def event(
-                ctx: EventContext,
-                body: Callable[[EventContext], Awaitable[None]] = body,
+            async def task(
+                ctx: TaskContext,
+                body: Callable[[TaskContext], Awaitable[None]] = body,
             ) -> None:
                 seen.append(ctx.page.url)
                 await body(ctx)
 
-            event.__name__ = f"event_{n}"
-            _ = p.event(f"Event {n}")(event)
+            task.__name__ = f"task_{n}"
+            _ = p.task(f"Task {n}")(task)
     return p
 
 
-async def _read_page(ctx: EventContext) -> None:
+async def _read_page(ctx: TaskContext) -> None:
     """An Event's least logged call: one read."""
     _ = await ctx.page.locator("body").inner_text()
 
@@ -277,22 +277,22 @@ async def test_ctx_page_is_the_most_recently_opened_page(
     assert context.pages == [first, second]
 
 
-async def test_an_event_that_opens_a_tab_leaves_the_next_event_on_that_tab(
+async def test_a_task_that_opens_a_tab_leaves_the_next_task_on_that_tab(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     _ = site.page("/list", '<a href="/detail" target="_blank">Detail</a>')
     _ = site.page("/detail", "detail")
     seen: list[str] = []
 
-    async def open_list(ctx: EventContext) -> None:
+    async def open_list(ctx: TaskContext) -> None:
         _ = await ctx.page.goto("/list")
 
-    async def open_detail_in_a_tab(ctx: EventContext) -> None:
+    async def open_detail_in_a_tab(ctx: TaskContext) -> None:
         async with ctx.page.expect_popup() as popup:
             await ctx.page.get_by_role("link", name="Detail").click()
         await (await popup.value).wait_for_load_state()
 
-    bodies: list[Callable[[EventContext], Awaitable[None]]] = [
+    bodies: list[Callable[[TaskContext], Awaitable[None]]] = [
         open_list,
         open_detail_in_a_tab,
         _read_page,
@@ -306,14 +306,14 @@ async def test_an_event_that_opens_a_tab_leaves_the_next_event_on_that_tab(
     assert len(context.pages) == 2
 
 
-async def test_an_event_that_closes_its_page_leaves_the_next_event_on_the_previous_page(
+async def test_a_task_that_closes_its_page_leaves_the_next_task_on_the_previous_page(
     context: BrowserContext, reparo: ReparoSettings, site: FixtureServer
 ) -> None:
     first, second = await context.new_page(), await context.new_page()
     _ = await first.goto(site.page("/first", "first"))
     seen: list[str] = []
 
-    async def close_it(ctx: EventContext) -> None:
+    async def close_it(ctx: TaskContext) -> None:
         await _read_page(ctx)
         await ctx.page.close()
 
@@ -334,24 +334,24 @@ async def test_an_event_that_closes_its_page_leaves_the_next_event_on_the_previo
 
 
 def failing_process(
-    body: Callable[[EventContext], Awaitable[None]], ran_after: list[str]
+    body: Callable[[TaskContext], Awaitable[None]], ran_after: list[str]
 ) -> Process:
     """open_page -> fail_here (runs `body`) -> after (records that it ran)."""
     p = Process("fail")
     with p.activity("Open"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
     with p.activity("Do the thing"):
 
-        @p.event("Do the thing")
-        async def fail_here(ctx: EventContext) -> None:
+        @p.task("Do the thing")
+        async def fail_here(ctx: TaskContext) -> None:
             await body(ctx)
 
-        @p.event("Click Done")
-        async def after(_ctx: EventContext) -> None:
+        @p.task("Click Done")
+        async def after(_ctx: TaskContext) -> None:
             ran_after.append("after")
 
     return p
@@ -360,15 +360,15 @@ def failing_process(
 PAGE = '<button disabled>Approve</button><p id="status">pending</p>'
 
 
-async def _divide_by_zero(ctx: EventContext) -> None:
+async def _divide_by_zero(ctx: TaskContext) -> None:
     ctx.vars["ratio"] = 1 / 0
 
 
-async def _plain_assert(ctx: EventContext) -> None:
+async def _plain_assert(ctx: TaskContext) -> None:
     assert ctx.vars.get("ready"), "not ready"
 
 
-async def _missing_variable(ctx: EventContext) -> None:
+async def _missing_variable(ctx: TaskContext) -> None:
     ctx.vars["amount"] = ctx.vars["requested_amount"]
 
 
@@ -385,7 +385,7 @@ async def test_a_process_bug_ends_the_run_local_and_logs_its_traceback(
     reparo: ReparoSettings,
     site: FixtureServer,
     caplog: pytest.LogCaptureFixture,
-    body: Callable[[EventContext], Awaitable[None]],
+    body: Callable[[TaskContext], Awaitable[None]],
     error_name: str,
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -399,7 +399,7 @@ async def test_a_process_bug_ends_the_run_local_and_logs_its_traceback(
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id == "fail_here"
+    assert result.failure.task_id == "fail_here"
     assert result.failure.loop_iteration == []
     assert result.reason is not None
     assert result.reason.startswith("Process bug: ")
@@ -411,7 +411,7 @@ async def test_a_process_bug_ends_the_run_local_and_logs_its_traceback(
     assert len(tracebacks) == 1
     assert tracebacks[0].exc_info is not None
     assert type(tracebacks[0].exc_info[1]).__name__ == error_name
-    assert getattr(tracebacks[0], "event_id", None) == "fail_here"
+    assert getattr(tracebacks[0], "task_id", None) == "fail_here"
 
 
 def _closed_port() -> int:
@@ -420,16 +420,16 @@ def _closed_port() -> int:
         return int(s.getsockname()[1])  # pyright: ignore[reportAny]
 
 
-async def _unreachable_service(ctx: EventContext) -> None:
+async def _unreachable_service(ctx: TaskContext) -> None:
     _ = await ctx.page.goto(f"http://127.0.0.1:{_closed_port()}/")
 
 
-async def _closed_page(ctx: EventContext) -> None:
+async def _closed_page(ctx: TaskContext) -> None:
     await ctx.page.close()
     await ctx.page.get_by_role("button").click()
 
 
-async def _crashed_page(ctx: EventContext) -> None:
+async def _crashed_page(ctx: TaskContext) -> None:
     cdp = await ctx.page.context.new_cdp_session(ctx.page)
     async with ctx.page.expect_event("crash"):
         never_answered = asyncio.ensure_future(cdp.send("Page.crash"))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType, reportUnknownVariableType]
@@ -445,7 +445,7 @@ async def test_an_infrastructure_failure_ends_the_run_local(
     reparo: ReparoSettings,
     site: FixtureServer,
     caplog: pytest.LogCaptureFixture,
-    body: Callable[[EventContext], Awaitable[None]],
+    body: Callable[[TaskContext], Awaitable[None]],
 ) -> None:
     _ = site.page("/page", PAGE)
     ran_after: list[str] = []
@@ -458,7 +458,7 @@ async def test_an_infrastructure_failure_ends_the_run_local(
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id == "fail_here"
+    assert result.failure.task_id == "fail_here"
     assert result.reason is not None
     assert result.reason.startswith("Infrastructure failure: ")
     assert "\n" not in result.reason
@@ -466,7 +466,7 @@ async def test_an_infrastructure_failure_ends_the_run_local(
     assert [r for r in caplog.records if r.levelno == logging.ERROR and r.exc_info]
 
 
-async def _declared_failure(ctx: EventContext) -> None:
+async def _declared_failure(ctx: TaskContext) -> None:
     ctx.fail("The request is still pending", code="RequestStillPending")
 
 
@@ -492,7 +492,7 @@ async def test_ctx_fail_defaults_to_the_expectation_not_met_code(
 ) -> None:
     _ = site.page("/page", PAGE)
 
-    async def fail_plainly(ctx: EventContext) -> None:
+    async def fail_plainly(ctx: TaskContext) -> None:
         ctx.fail("The status is wrong")
 
     result = await run(
@@ -510,13 +510,13 @@ async def test_a_failure_while_finding_the_active_page_is_still_a_result(
     await closed.close()
     p = Process("p")
     with p.activity("A"):
-        _ = p.event("Do nothing")(_read_page)
+        _ = p.task("Do nothing")(_read_page)
 
     result = await run(p, context=closed, reparo=reparo, case_id=1)
 
     assert result.outcome == "local"
     assert result.failure is not None
-    assert result.failure.event_id == "_read_page"
+    assert result.failure.task_id == "_read_page"
     assert result.reason is not None
     assert result.reason.startswith("Infrastructure failure: ")
 
@@ -526,7 +526,7 @@ async def test_a_failure_while_finding_the_active_page_is_still_a_result(
 LOG = '<ol id="log"></ol>'
 
 
-async def _note(ctx: EventContext, text: str) -> None:
+async def _note(ctx: TaskContext, text: str) -> None:
     """Append `text` to the page's log, so the test reads what ran from the page."""
     script = "t => document.querySelector('#log').append(Object.assign(document.createElement('li'), {textContent: t}))"
     await ctx.page.evaluate(script, text)
@@ -544,8 +544,8 @@ async def test_for_each_runs_its_block_once_per_item_binding_the_item(
     p = Process("loop", variables={"pending": list})
     with p.activity("Open the log"):
 
-        @p.event("Open the log page")
-        async def open_log(ctx: EventContext) -> None:
+        @p.task("Open the log page")
+        async def open_log(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/log")
 
     with (
@@ -553,8 +553,8 @@ async def test_for_each_runs_its_block_once_per_item_binding_the_item(
         p.activity("Note the request"),
     ):
 
-        @p.event("Note the request id")
-        async def note_request(ctx: EventContext) -> None:
+        @p.task("Note the request id")
+        async def note_request(ctx: TaskContext) -> None:
             await _note(ctx, f"request {ctx.vars['request_id']}")
 
     result = await run(
@@ -576,8 +576,8 @@ def grid_process(
     p = Process("grid", variables={"rows": list, "cols": list})
     with p.activity("Open the log"):
 
-        @p.event("Open the log page")
-        async def open_log(ctx: EventContext) -> None:
+        @p.task("Open the log page")
+        async def open_log(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/log")
 
     with (
@@ -586,8 +586,8 @@ def grid_process(
         p.activity("Note the cell", recoverable=recoverable),
     ):
 
-        @p.event("Note the cell")
-        async def note_cell(ctx: EventContext) -> None:
+        @p.task("Note the cell")
+        async def note_cell(ctx: TaskContext) -> None:
             if (ctx.vars["row"], ctx.vars["col"]) == fail_at:
                 ctx.fail("the cell is missing")
             await _note(ctx, f"{ctx.vars['row']}{ctx.vars['col']}")
@@ -631,7 +631,7 @@ async def test_a_failure_in_a_nested_loop_names_the_pass_of_each_loop(
 
     assert result.outcome == "local"
     assert result.failure is not None
-    assert result.failure.event_id == "note_cell"
+    assert result.failure.task_id == "note_cell"
     assert result.failure.loop_iteration == [1, 1]
     assert await _page_log(context) == ["a1", "a2", "a3", "b1"]
     warning = next(r for r in caplog.records if r.levelno == logging.WARNING)
@@ -669,8 +669,8 @@ def approval_process(conditions_ran: list[str] | None = None) -> Process:
     p = Process("approve", variables={"amount": int})
     with p.activity("Open the log"):
 
-        @p.event("Open the log page")
-        async def open_log(ctx: EventContext) -> None:
+        @p.task("Open the log page")
+        async def open_log(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/log")
 
     def small(v: Mapping[str, int]) -> bool:
@@ -690,32 +690,32 @@ def approval_process(conditions_ran: list[str] | None = None) -> Process:
 
     with p.if_("decide", small, label="small amount"), p.activity("Approve"):
 
-        @p.event("Click Approve")
-        async def approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def approve(ctx: TaskContext) -> None:
             await _note(ctx, "approved")
 
     with p.elif_(medium, label="medium amount"), p.activity("Escalate"):
 
-        @p.event("Click Escalate")
-        async def escalate(ctx: EventContext) -> None:
+        @p.task("Click Escalate")
+        async def escalate(ctx: TaskContext) -> None:
             await _note(ctx, "escalated")
 
     with p.elif_(also_medium, label="never reached"), p.activity("Shadowed"):
 
-        @p.event("Click Shadowed")
-        async def shadowed(ctx: EventContext) -> None:
+        @p.task("Click Shadowed")
+        async def shadowed(ctx: TaskContext) -> None:
             await _note(ctx, "shadowed")
 
     with p.else_(), p.activity("Reject"):
 
-        @p.event("Click Reject")
-        async def reject(ctx: EventContext) -> None:
+        @p.task("Click Reject")
+        async def reject(ctx: TaskContext) -> None:
             await _note(ctx, "rejected")
 
     with p.activity("Finish"):
 
-        @p.event("Note done")
-        async def done(ctx: EventContext) -> None:
+        @p.task("Note done")
+        async def done(ctx: TaskContext) -> None:
             await _note(ctx, "done")
 
     return p
@@ -760,8 +760,8 @@ async def test_an_xor_with_no_else_and_no_true_arm_runs_no_arm(
     p = Process("maybe", variables={"flag": bool})
     with p.activity("Open the log"):
 
-        @p.event("Open the log page")
-        async def open_log(ctx: EventContext) -> None:
+        @p.task("Open the log page")
+        async def open_log(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/log")
 
     with (
@@ -769,8 +769,8 @@ async def test_an_xor_with_no_else_and_no_true_arm_runs_no_arm(
         p.activity("Note"),
     ):
 
-        @p.event("Note the flag")
-        async def note(ctx: EventContext) -> None:
+        @p.task("Note the flag")
+        async def note(ctx: TaskContext) -> None:
             await _note(ctx, "flagged")
 
     result = await run(
@@ -787,20 +787,20 @@ def _mutates(v: Mapping[str, Any]) -> bool:  # pyright: ignore[reportExplicitAny
 
 
 def control_flow_bug_process(kind: str) -> tuple[Process, list[str]]:
-    """open_log, then a gateway or loop that raises, then an Event that must not run."""
+    """open_log, then a gateway or loop that raises, then a Task that must not run."""
     ran: list[str] = []
     p = Process("buggy")
     with p.activity("Open the log"):
 
-        @p.event("Open the log page")
-        async def open_log(ctx: EventContext) -> None:
+        @p.task("Open the log page")
+        async def open_log(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/log")
 
     def body() -> None:
         with p.activity("Never"):
 
-            @p.event("Never runs")
-            async def never(_ctx: EventContext) -> None:
+            @p.task("Never runs")
+            async def never(_ctx: TaskContext) -> None:
                 ran.append("never")
 
     match kind:
@@ -851,7 +851,7 @@ async def test_anything_raised_by_a_condition_or_loop_binding_is_a_process_bug(
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id is None
+    assert result.failure.task_id is None
     assert result.reason is not None
     assert result.reason.startswith("Process bug")
     for word in in_reason:

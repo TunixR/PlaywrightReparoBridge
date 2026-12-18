@@ -19,11 +19,11 @@ from playwright.async_api import Browser, BrowserContext, Page
 
 from reparo_playwright_bridge import (
     CheckContext,
-    EventContext,
     Modality,
     Process,
     ReparoSettings,
     RunResult,
+    TaskContext,
     VisionModality,
     run,
 )
@@ -64,16 +64,16 @@ def approval_process() -> Process:
     p = Process("approve requests")
     with p.activity("Approve the request"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             await ctx.page.locator("#approve").click(timeout=300)
 
-        @p.event("Read the status")
-        async def read_status(ctx: EventContext) -> None:
+        @p.task("Read the status")
+        async def read_status(ctx: TaskContext) -> None:
             ctx.vars["status"] = await ctx.page.locator("#status").text_content()
 
     @p.completion_check("The request is approved")

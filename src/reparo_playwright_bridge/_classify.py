@@ -1,4 +1,4 @@
-"""Failure classification: what an Event body raised is a UI failure, an Infrastructure failure or a Process bug."""
+"""Failure classification: what a Task body raised is a UI failure, an Infrastructure failure or a Process bug."""
 
 from __future__ import annotations
 
@@ -191,7 +191,7 @@ def classify(exc: BaseException) -> Classified:
 
 
 def classify_outside_event(exc: BaseException) -> Classified:
-    """A raise from author code that isn't an Event body (a Completion check, `on_continuation`).
+    """A raise from author code that isn't a Task body (a Completion check, `on_continuation`).
 
     Only an Infrastructure failure keeps its class: there is no Event for a UI failure to belong to,
     so anything else is a Process bug.

@@ -8,9 +8,9 @@ from playwright.async_api import BrowserContext
 
 from reparo_playwright_bridge import (
     CheckContext,
-    EventContext,
     Process,
     ReparoSettings,
+    TaskContext,
     run,
 )
 from tests.fixture_server import FixtureServer
@@ -23,12 +23,12 @@ Check = Callable[[CheckContext], Awaitable[object]]
 
 
 def budget_process(*checks: tuple[str, Check]) -> Process:
-    """One Event that opens the budget page and reads it into `budget`, then the given checks."""
+    """One Task that opens the budget page and reads it into `budget`, then the given checks."""
     p = Process("budget")
     with p.activity("Read the budget"):
 
-        @p.event("Read the remaining budget")
-        async def read_budget(ctx: EventContext) -> None:
+        @p.task("Read the remaining budget")
+        async def read_budget(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/budget")
             ctx.vars["budget"] = int(await ctx.page.locator("#budget").inner_text())
 
@@ -246,7 +246,7 @@ async def test_a_crashing_check_is_a_process_bug_that_stops_the_remaining_checks
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id is None
+    assert result.failure.task_id is None
     assert result.reason is not None
     assert result.reason.startswith("Process bug: ")
     assert check.__name__ in result.reason
@@ -296,8 +296,8 @@ async def test_checks_do_not_run_when_the_process_fails_before_its_end(
     p = Process("fails")
     with p.activity("Fail"):
 
-        @p.event("Fail")
-        async def fail_here(_ctx: EventContext) -> None:
+        @p.task("Fail")
+        async def fail_here(_ctx: TaskContext) -> None:
             raise RuntimeError("boom")
 
     _ = p.completion_check("never runs")(never)

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 import pytest
 from playwright.async_api import BrowserContext
 
-from reparo_playwright_bridge import EventContext, ReparoSettings, run
+from reparo_playwright_bridge import ReparoSettings, TaskContext, run
 from reparo_playwright_bridge.testing import Close, Fail, FakeReparo, SendRaw, Silence
 from tests.fixture_server import FixtureServer
 from tests.test_recovery import PAGE, approval_process, settings
@@ -23,7 +23,7 @@ from tests.test_recovery import PAGE, approval_process, settings
 SHORT = timedelta(seconds=0.5)
 
 
-async def click_disabled(ctx: EventContext) -> None:
+async def click_disabled(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button", name="Approve").click(timeout=300)
 
 
@@ -53,7 +53,7 @@ async def test_silence_ends_the_recovery_as_a_timeout_and_aborts(
     assert result.outcome == "recovery_unavailable"
     assert result.failure is not None
     assert result.failure.type == "timeout"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert str(result).startswith("recovery_unavailable/timeout at click_approve")
     assert len(reparo.aborts) == 1
     abort = reparo.aborts[0]
@@ -325,7 +325,7 @@ async def test_the_browser_going_away_during_a_recovery_ends_the_run_local(
     assert result.outcome == "local"
     assert result.failure is not None
     assert result.failure.type == "local"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert result.reason is not None
     assert result.reason.startswith("Infrastructure failure")
     assert "Recovery of Event click_approve" in result.reason

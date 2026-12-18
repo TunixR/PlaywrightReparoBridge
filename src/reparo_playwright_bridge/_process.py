@@ -17,11 +17,11 @@ from reparo_playwright_bridge._definition import (
     CompletionCheck,
     Condition,
     ContinuationHook,
-    EventFn,
-    EventNode,
     LoopNode,
     ProcessDefinition,
     SequenceNode,
+    TaskFn,
+    TaskNode,
     XorArm,
     XorNode,
 )
@@ -42,7 +42,7 @@ def _check_grounded_name(decorator: str, name: object, example: str) -> None:
 
 
 def _check_async(kind: str, fn: Callable[..., object]) -> str:
-    """The id of a decorated Event or Completion check: its function name, once it is async."""
+    """The id of a decorated Task or Completion check: its function name, once it is async."""
     if not inspect.iscoroutinefunction(fn):
         raise TypeError(f"{kind} {fn.__name__} must be an async function")
     return fn.__name__
@@ -58,7 +58,7 @@ def _check_arm(keyword: str, cond: object, label: object) -> None:
 
 
 class Process:
-    """A Process: Events grouped into Activities, built with `with` blocks and decorators.
+    """A Process: Tasks grouped into Activities, built with `with` blocks and decorators.
 
     `variables` declares the input Variables every run must receive, as `{name: type}`.
     Mistakes in the structure are Process bugs, raised here at definition time.
@@ -98,7 +98,7 @@ class Process:
     def activity(
         self, name: str, *, recoverable: bool = True, recovery_task: str | None = None
     ) -> Generator[None]:
-        """Group the Events declared inside this block into one Activity."""
+        """Group the Tasks declared inside this block into one Activity."""
         if self._activity is not None:
             raise ValueError(
                 f"Activity {name!r} is nested in Activity {self._activity.name!r}; Activities don't nest"
@@ -124,25 +124,25 @@ class Process:
         finally:
             self._activity = None
 
-    def event(
+    def task(
         self, name: str, *, recoverable: bool = True, secret: bool = False
-    ) -> Callable[[EventFn], EventFn]:
-        """Declare the decorated `async def <id>(ctx)` as the next Event, with a grounded name.
+    ) -> Callable[[TaskFn], TaskFn]:
+        """Declare the decorated `async def <id>(ctx)` as the next Task, with a grounded name.
 
-        The Event id is the function name.
+        The Task id is the function name. Each time the run performs the Task is one Event.
         """
-        _check_grounded_name("event", name, "Click Approve")
+        _check_grounded_name("task", name, "Click Approve")
 
-        def register(fn: EventFn) -> EventFn:
-            event_id = _check_async("Event", fn)
+        def register(fn: TaskFn) -> TaskFn:
+            task_id = _check_async("Task", fn)
             if self._activity is None:
                 raise ValueError(
-                    f"Event {event_id} is outside any Activity; declare it inside `with p.activity(...)`"
+                    f"Task {task_id} is outside any Activity; declare it inside `with p.activity(...)`"
                 )
-            self._claim_id("Event", event_id)
+            self._claim_id("Task", task_id)
             self._sequences[-1].nodes.append(
-                EventNode(
-                    event_id,
+                TaskNode(
+                    task_id,
                     name,
                     self._activity,
                     fn,
@@ -275,7 +275,7 @@ class Process:
             _ = self._sequences.pop()
 
     def _claim_id(self, kind: str, node_id: str, *, generates: str = "") -> None:
-        """Event, gateway and loop ids share one namespace across the Process.
+        """Task, gateway and loop ids share one namespace across the Process.
 
         A gateway or loop also reserves the id its closing BPMN gateway gets (the id plus `generates`).
         """

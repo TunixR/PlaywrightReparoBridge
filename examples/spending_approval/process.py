@@ -13,7 +13,7 @@ from typing import cast
 from playwright.async_api import expect
 
 from examples.spending_approval.cases import BUDGET_REASON, LIMIT_REASON
-from reparo_playwright_bridge import CheckContext, EventContext, Process
+from reparo_playwright_bridge import CheckContext, Process, TaskContext
 
 
 def _int(v: Mapping[str, object], name: str) -> int:
@@ -30,16 +30,16 @@ def _over_the_limit(v: Mapping[str, object]) -> bool:
     return _int(v, "amount") > _int(v, "approval_limit")
 
 
-async def _open_reasons(ctx: EventContext) -> None:
+async def _open_reasons(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button", name="Reason").click()
 
 
-async def _pick_reason(ctx: EventContext, reason: str) -> None:
+async def _pick_reason(ctx: TaskContext, reason: str) -> None:
     await ctx.page.get_by_role("option", name=reason).click()
     await expect(ctx.page.get_by_role("button", name="Reason")).to_contain_text(reason)
 
 
-async def _click_reject(ctx: EventContext) -> None:
+async def _click_reject(ctx: TaskContext) -> None:
     await ctx.page.get_by_role("button", name="Reject").click()
     await expect(ctx.page.locator("#status")).to_have_text("Rejected")
 
@@ -53,12 +53,12 @@ def build_process(expected_budget: int) -> Process:
 
     with p.activity("Open the spending requests"):
 
-        @p.event("Open the requests page")
-        async def open_requests(ctx: EventContext) -> None:
+        @p.task("Open the requests page")
+        async def open_requests(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/requests")
 
-        @p.event("Read the pending requests")
-        async def read_pending(ctx: EventContext) -> None:
+        @p.task("Read the pending requests")
+        async def read_pending(ctx: TaskContext) -> None:
             # In displayed order (the list is sorted by priority); never re-sorted here.
             ids = await ctx.page.locator(
                 'tr[data-status="pending"] .request-id'
@@ -68,8 +68,8 @@ def build_process(expected_budget: int) -> Process:
     with p.for_each("each_request", over="pending", as_="request_id"):
         with p.activity("Open the request"):
 
-            @p.event("Open the request")
-            async def open_request(ctx: EventContext) -> None:
+            @p.task("Open the request")
+            async def open_request(ctx: TaskContext) -> None:
                 request_id = _int(ctx.vars, "request_id")
                 await ctx.page.get_by_role(
                     "link", name=f"Open request {request_id}"
@@ -78,8 +78,8 @@ def build_process(expected_budget: int) -> Process:
                     f"Request {request_id}"
                 )
 
-            @p.event("Read the request")
-            async def read_request(ctx: EventContext) -> None:
+            @p.task("Read the request")
+            async def read_request(ctx: TaskContext) -> None:
                 ctx.vars["amount"] = int(await ctx.page.locator("#amount").inner_text())
                 ctx.vars["remaining_budget"] = int(
                     await ctx.page.locator("#remaining-budget").inner_text()
@@ -94,8 +94,8 @@ def build_process(expected_budget: int) -> Process:
             p.activity("Approve the request"),
         ):
 
-            @p.event("Click Approve")
-            async def click_approve(ctx: EventContext) -> None:
+            @p.task("Click Approve")
+            async def click_approve(ctx: TaskContext) -> None:
                 await ctx.page.get_by_role("button", name="Approve").click()
                 await expect(ctx.page.locator("#status")).to_have_text("Approved")
 
@@ -104,43 +104,43 @@ def build_process(expected_budget: int) -> Process:
             p.activity("Reject over limit"),
         ):
 
-            @p.event("Open the Reason dropdown")
-            async def open_reason_limit(ctx: EventContext) -> None:
+            @p.task("Open the Reason dropdown")
+            async def open_reason_limit(ctx: TaskContext) -> None:
                 await _open_reasons(ctx)
 
-            @p.event(f"Pick {LIMIT_REASON}")
-            async def pick_reason_limit(ctx: EventContext) -> None:
+            @p.task(f"Pick {LIMIT_REASON}")
+            async def pick_reason_limit(ctx: TaskContext) -> None:
                 await _pick_reason(ctx, LIMIT_REASON)
 
-            @p.event("Click Reject")
-            async def click_reject_limit(ctx: EventContext) -> None:
+            @p.task("Click Reject")
+            async def click_reject_limit(ctx: TaskContext) -> None:
                 await _click_reject(ctx)
 
         with p.else_(), p.activity("Reject for budget"):
 
-            @p.event("Open the Reason dropdown")
-            async def open_reason_budget(ctx: EventContext) -> None:
+            @p.task("Open the Reason dropdown")
+            async def open_reason_budget(ctx: TaskContext) -> None:
                 await _open_reasons(ctx)
 
-            @p.event(f"Pick {BUDGET_REASON}")
-            async def pick_reason_budget(ctx: EventContext) -> None:
+            @p.task(f"Pick {BUDGET_REASON}")
+            async def pick_reason_budget(ctx: TaskContext) -> None:
                 await _pick_reason(ctx, BUDGET_REASON)
 
-            @p.event("Click Reject")
-            async def click_reject_budget(ctx: EventContext) -> None:
+            @p.task("Click Reject")
+            async def click_reject_budget(ctx: TaskContext) -> None:
                 await _click_reject(ctx)
 
         with p.activity("Return to the list"):
 
-            @p.event("Go back to the requests")
-            async def back_to_list(ctx: EventContext) -> None:
+            @p.task("Go back to the requests")
+            async def back_to_list(ctx: TaskContext) -> None:
                 await ctx.page.get_by_role("link", name="Back to requests").click()
                 await expect(ctx.page.locator("h1")).to_have_text("Spending requests")
 
     with p.activity("Record the final budget"):
 
-        @p.event("Read the final budget")
-        async def read_final_budget(ctx: EventContext) -> None:
+        @p.task("Read the final budget")
+        async def read_final_budget(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/requests")
             ctx.vars["remaining_budget"] = int(
                 await ctx.page.locator("#remaining-budget").inner_text()

@@ -69,7 +69,7 @@ class RecoverySession:
     """Serves the requests of one Recovery on the active page.
 
     The active page is the most recently opened page still open, so a tab Reparo opens is
-    followed, and stays the page the Continuation's Events run on. The viewport is kept at its
+    followed, and stays the page the Continuation's Tasks run on. The viewport is kept at its
     size when the Recovery started.
     """
 
@@ -82,7 +82,7 @@ class RecoverySession:
         self._handler: RecoveryHandler = handler
         self._context: BrowserContext = context
         self._log_fields: dict[str, object] = dict(log_fields)
-        """Where in the run this Recovery is (`case_id`, `event_id`, `activity_id`,
+        """Where in the run this Recovery is (`case_id`, `task_id`, `activity_id`,
         `loop_iteration`), attached to every log record it writes."""
         page = latest_open_page(context)
         self._viewport: ViewportSize | None = (

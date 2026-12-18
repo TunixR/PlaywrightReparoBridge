@@ -129,7 +129,7 @@ exclude = ["packages/fake-reparo/src/fake_reparo/_payload_schema.py"]
 min_confidence = 60
 # By design: the Process, pytest or pydantic calls what these decorate.
 ignore_decorators = [
-    "@*.event",
+    "@*.task",
     "@*.completion_check",
     "@*.on_continuation",
     "@*.fixture",

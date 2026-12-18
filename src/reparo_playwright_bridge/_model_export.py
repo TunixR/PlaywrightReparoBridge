@@ -10,10 +10,10 @@ from reparo_playwright_bridge._definition import (
     ELSE_LABEL,
     JOIN_SUFFIX,
     NEXT_SUFFIX,
-    EventNode,
     LoopNode,
     ProcessDefinition,
     SequenceNode,
+    TaskNode,
     XorNode,
 )
 
@@ -22,7 +22,7 @@ ModelFormat = Literal["bpmn", "compact"]
 BPMN_NS = "http://www.omg.org/spec/BPMN/20100524/MODEL"
 TARGET_NS = "urn:reparo-playwright-bridge:process"
 
-# Generated ids contain "-", which no Event id (a Python identifier) can, so they never collide.
+# Generated ids contain "-", which no Task id (a Python identifier) can, so they never collide.
 DEFINITIONS_ID = "bpmn-definitions"
 PROCESS_ID = "bpmn-process"
 START_ID = "process-start"
@@ -47,7 +47,7 @@ def _outline(sequence: SequenceNode, depth: int, lines: list[str]) -> None:
     indent = "  " * depth
     for node in sequence.nodes:
         match node:
-            case EventNode():
+            case TaskNode():
                 lines.append(
                     f"{indent}{node.id} {json.dumps(node.name, ensure_ascii=False)}"
                 )
@@ -85,7 +85,7 @@ class _BpmnGraph:
     def sequence(self, sequence: SequenceNode, exits: Exits) -> Exits:
         for node in sequence.nodes:
             match node:
-                case EventNode():
+                case TaskNode():
                     self.node("task", node.id, name=node.name)
                     self.connect(exits, node.id)
                     exits = [(node.id, None)]
