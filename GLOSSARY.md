@@ -1,12 +1,12 @@
 # Glossary
 
 **Reparo-wide terms live in home's
-[`GLOSSARY.md`](https://github.com/TunixR/ReparoHome/blob/main/GLOSSARY.md)** (private; `../ReparoHome/GLOSSARY.md`
-in a local clone): Process, Process name, Task, Task id, Secret Task, Event, Event id, Activity,
-Variables, Process model, UI log, Completion check, Run outcome, Modality, Observation, Recovery action, Text targeting, the
-kinds of Failure, Recovery, Recovery id, Errored activity, Recovery task, Continuation. They bind
-this repo. This file adds only what is particular to Playwright and this Bridge, and contradicts
-nothing there.
+[`GLOSSARY.md`](https://github.com/TunixR/ReparoHome/blob/main/GLOSSARY.md)** (private;
+`../ReparoHome/GLOSSARY.md` in a local clone): Process, Process name, Task, Task id, Secret Task,
+Event, Event id, Activity, Variables, Process model, UI log, Completion check, Run outcome,
+Modality, Observation, Recovery action, Text targeting, the kinds of Failure, Recovery, Recovery id,
+Errored activity, Recovery task, Continuation. They bind this repo. This file adds only what is
+particular to Playwright and this Bridge, and contradicts nothing there.
 
 ## The page
 
@@ -17,13 +17,13 @@ Recovery, Observations and Recovery actions follow it, so a tab Reparo opens bec
 Continuation runs on; a Recovery that loses its last page ends with an Infrastructure failure.
 _Avoid_: current page, main page
 
-**Recording page**: The `ctx.page` a Task receives: the Active page wrapped so that its `goto`,
+**Recording page**: The `ctx.page` each Event receives: the Active page wrapped so that its `goto`,
 its selector shortcuts and the Locators it makes (frames and `mouse.wheel` included) record the
-Task's Logged call. Every other call is Playwright's, untouched, and `expect` works on it as on
-any page. A Completion check's `ctx.page` is the Active page unwrapped: nothing it does reaches
-the UI log.
+Event's Logged call. Every other call is Playwright's, untouched, and `expect` works on it as on any
+page. A Completion check's `ctx.page` is the Active page unwrapped: nothing it does reaches the UI
+log.
 
-## What a Task records
+## What an Event records
 
 **Logged call**: The one Playwright call a Task is recorded as, which each of its Events carries
 in the UI log: its action if it performed one, else its last read. A Task with no logged call,
@@ -55,8 +55,7 @@ Approve", "Type the amount into Amount"). Several Tasks may share one; only the 
 decorated function's name, is unique. Its Events are named after it plus the loop pass
 (`event_name`, "Click Approve #1").
 
-**Secret Task**: As home defines it; here, a Task declared `secret=True`. What its Events type
-and the states read around its Logged call are masked as `***` everywhere Reparo could see them.
+**Secret Task**: As home defines it; here, a Task declared `secret=True`.
 
 ## Failures and Recovery here
 
