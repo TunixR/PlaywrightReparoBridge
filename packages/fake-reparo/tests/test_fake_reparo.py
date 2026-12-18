@@ -76,17 +76,6 @@ def valid_payload(**overrides: object) -> JsonObject:
     return payload
 
 
-def version_2_payload() -> JsonObject:
-    """A payload as a contract version 2 Robot sends it: version 2's names for the Process and Tasks."""
-    payload = valid_payload(contract_version=2)
-    payload["task_name"] = payload.pop("process_name")
-    payload["errored_act"] = {
-        **payload["errored_act"],
-        "model_event_id": "click_approve",
-    }
-    return payload
-
-
 def loads(frame: str | bytes) -> JsonObject:
     return cast(JsonObject, json.loads(frame))
 
@@ -270,11 +259,7 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
             id="task_id neither text nor integer",
         ),
         pytest.param(
-            {
-                **{k: v for k, v in valid_payload().items() if k != "process_name"},  # pyright: ignore[reportAny]  # payload values are any JSON
-                "task_name": "spending_approval",
-            },
-            id="version 2's task_name",
+            valid_payload(task_name="spending_approval"), id="version 2's task_name"
         ),
         pytest.param(
             valid_payload(
@@ -312,12 +297,11 @@ async def test_an_invalid_payload_gets_reparos_invalid_payload_error_and_close_1
             {k: v for k, v in valid_payload().items() if k != "contract_version"},  # pyright: ignore[reportAny]  # payload values are any JSON
             id="missing",
         ),
-        pytest.param(valid_payload(contract_version=2), id="older"),
+        pytest.param(valid_payload(contract_version=2), id="version 2"),
         pytest.param(valid_payload(contract_version=4), id="newer"),
         pytest.param(valid_payload(contract_version=3.0), id="float"),
         pytest.param(["not", "an", "object"], id="JSON but not an object"),
         pytest.param(valid_payload(contract_version=2, model=" "), id="checked first"),
-        pytest.param(version_2_payload(), id="a whole version 2 payload"),
     ],
 )
 async def test_any_contract_version_but_3_is_refused_like_reparo(

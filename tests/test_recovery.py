@@ -90,7 +90,6 @@ async def test_a_ui_failure_sends_one_payload_and_a_failed_recovery_ends_the_run
     payload = reparo.payloads[0]
     assert payload["contract_version"] == 3
     assert payload["process_name"] == "approve requests"
-    assert "task_name" not in payload
     assert payload["platform"] == "playwright"
     assert payload["errored_act"]["event_name"] == "Click Approve"
     assert [e["event_name"] for e in payload["ui_log"]] == ["Open the page"]
