@@ -310,7 +310,7 @@ class FakeReparo:
                         ws,
                         success=True,
                         process_finished=step.process_finished,
-                        event_id=step.event_id,
+                        task_id=step.task_id,
                         loop_iteration=step.loop_iteration,
                         variables=echoed if step.variables is None else step.variables,
                     )
@@ -321,7 +321,7 @@ class FakeReparo:
                         ws,
                         success=False,
                         process_finished=False,
-                        event_id=None,
+                        task_id=None,
                         loop_iteration=[],
                         variables=echoed,
                     )
@@ -420,7 +420,7 @@ class FakeReparo:
         *,
         success: bool,
         process_finished: bool,
-        event_id: str | None,
+        task_id: str | None,
         loop_iteration: list[int],
         variables: object,
     ) -> None:
@@ -430,7 +430,7 @@ class FakeReparo:
         content = {
             "success": success,
             "process_finished": process_finished,
-            "continue_from_model_event_id": event_id,
+            "continue_from_task_id": task_id,
             "loop_iteration": list(loop_iteration),
             "variables": variables,
         }

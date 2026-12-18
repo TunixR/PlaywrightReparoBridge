@@ -46,12 +46,12 @@ class Act:
 
 @dataclass(frozen=True)
 class Continue:
-    """End the Recovery: `done` naming where the robot continues.
+    """End the Recovery: `done` naming the Task and loop pass the robot continues at.
 
     `variables=None` echoes the payload's Variables back unchanged.
     """
 
-    event_id: str | None
+    task_id: str | None
     loop_iteration: list[int]
     variables: dict[str, object] | None = None
     process_finished: bool = False

@@ -2,7 +2,7 @@
 
 A stand-in for [Reparo](https://reparo.tunixr.com) on localhost, for testing any Bridge. It plays a
 hand-written Recovery script over the real robot contract, checks every payload against Reparo's
-schema and every screenshot reply, and records what the robot sent.
+schema (contract version 3) and every screenshot reply, and records what the robot sent.
 
 Python 3.13+. Install it from a pinned commit. Without access to this repo's private skills submodule
 (in CI, say), first set the environment variables in the [Bridge's README](../../README.md#install):
@@ -18,7 +18,7 @@ from fake_reparo import Act, Continue, FakeReparo
 async def test_a_moved_button_is_recovered() -> None:
     script = [
         Act("left_single", [640, 360]),
-        Continue("read_status", []),  # resume at Event read_status, no loop pass
+        Continue("read_status", []),  # resume at Task read_status, no loop pass
     ]
     async with FakeReparo(script, expected_size=(1280, 720)) as reparo:
         await run_the_robot(base_url=reparo.url, robot_key=reparo.robot_key)
@@ -34,7 +34,7 @@ On the eval endpoint it accepts only `reparo.agent_id` and plays the same script
 |---|---|
 | `Observe()` | A screenshot request |
 | `Act(action_type, target, **inputs)` | A screenshot request, then a Recovery action. `target` is a literal `[x, y]` or a `DeferredPoint`; for example `Act("type", content="hello")` |
-| `Continue(event_id, loop_iteration, variables=None, process_finished=False)` | Reparo's answer: continue at that Event and loop pass. `variables=None` echoes the payload's Variables |
+| `Continue(task_id, loop_iteration, variables=None, process_finished=False)` | Reparo's answer: continue at that Task and loop pass (`continue_from_task_id`). `variables=None` echoes the payload's Variables |
 | `Fail(reason)` | A failed Recovery |
 | `SendError(code)` / `SendRaw(frame)` | An `error` frame / any frame as-is |
 | `Silence(seconds)` / `Close()` | Nothing for a while / closes the socket |
