@@ -1,4 +1,4 @@
-"""What an Event body and a Completion check receive."""
+"""What a Task body and a Completion check receive."""
 
 from __future__ import annotations
 
@@ -32,11 +32,11 @@ class UIFailure(Exception):
         self.code: str = code
 
 
-class EventContext:
-    """The context an Event body runs with.
+class TaskContext:
+    """The context a Task body runs with, once per Event.
 
     `page` is the context's active page at the start of the Event (the most recently opened page
-    that is still open). `vars` is the mutable Variables mapping, shared across Events.
+    that is still open). `vars` is the mutable Variables mapping, shared across Tasks.
     """
 
     def __init__(self, page: Page, variables: Variables) -> None:

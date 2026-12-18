@@ -98,7 +98,7 @@ Close over expectations rather than putting them in Variables: Variables are sen
 check is about what the robot can believe, not something Reparo should aim for. The example builds
 its check through `build_process(expected_budget)` for that reason.
 
-Prefer reading the fact off the page in the check, or in a read Event right before the end (see
+Prefer reading the fact off the page in the check, or in a read Task right before the end (see
 [Idempotent reads and deliberate Variable writes](reads-and-variables.md)), over trusting a
-Variable the Process computed: after a Recovery, the Events that would have computed it may never
+Variable the Process computed: after a Recovery, the Tasks that would have computed it may never
 have run.

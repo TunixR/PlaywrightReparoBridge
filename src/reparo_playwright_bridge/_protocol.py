@@ -60,13 +60,13 @@ _SILENT.disabled = True
 
 
 class ContinuationContent(BaseModel):
-    """`done.content`: the Continuation, by Event id and loop pass (Reparo#230 / #231)."""
+    """`done.content`: the Continuation, by Task id and loop pass (Reparo#230 / #231)."""
 
     model_config: ClassVar[ConfigDict] = ConfigDict(extra="ignore", strict=True)
 
     success: bool
     process_finished: bool
-    continue_from_model_event_id: str | None
+    continue_from_task_id: str | None
     loop_iteration: list[int]
     variables: dict[str, object]
 
@@ -123,7 +123,7 @@ async def recover(
     can never start a second Recovery. `handler` serves Reparo's Observations and Recovery
     actions; each reply is the next frame the bridge sends. The page or `context` going away
     ends the Recovery as an
-    Infrastructure failure; `recovery` names the Recovery in that reason (`Event <id> #<pass>`).
+    Infrastructure failure; `recovery` names the Recovery in that reason (`Event <Task id> #<pass>`).
     If it goes away before the payload is sent, no payload is sent.
     """
     with _BrowserWatch(context) as watch:
@@ -136,8 +136,8 @@ async def recover(
             try:
                 await ws.send(json.dumps(payload.body))
                 recovery_log.info(
-                    "payload sent: %d logged events, model %.1f kB %s, %d variables",
-                    payload.logged_events,
+                    "payload sent: UI log of %d Events, model %.1f kB %s, %d variables",
+                    payload.event_count,
                     payload.model_size / 1000,
                     settings.model_format.upper(),
                     payload.variable_count,

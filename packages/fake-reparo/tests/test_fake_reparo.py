@@ -36,8 +36,8 @@ CONTINUE = Continue("click_approve", [0])
 
 def valid_payload(**overrides: object) -> JsonObject:
     payload: JsonObject = {
-        "contract_version": 2,
-        "task_name": "spending_approval",
+        "contract_version": 3,
+        "process_name": "spending_approval",
         "platform": "playwright",
         "os": "Windows",
         "variables": {"approval_limit": 500, "pending": ["1", "2"]},
@@ -138,7 +138,7 @@ async def test_continue_sends_done_with_an_id_and_echoes_variables() -> None:
     assert done["content"] == {
         "success": True,
         "process_finished": False,
-        "continue_from_model_event_id": "click_approve",
+        "continue_from_task_id": "click_approve",
         "loop_iteration": [0],
         "variables": {"approval_limit": 500, "pending": ["1", "2"]},
     }
@@ -156,7 +156,7 @@ async def test_continue_sends_the_variables_it_is_given_and_process_finished() -
     assert loads(frames[0])["content"] == {
         "success": True,
         "process_finished": True,
-        "continue_from_model_event_id": None,
+        "continue_from_task_id": None,
         "loop_iteration": [],
         "variables": {"remaining_budget": 50},
     }
@@ -254,9 +254,18 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
         ),
         pytest.param(
             valid_payload(
-                errored_act={**valid_payload()["errored_act"], "model_event_id": 1.5}
+                errored_act={**valid_payload()["errored_act"], "task_id": 1.5}
             ),
-            id="model_event_id neither text nor integer",
+            id="task_id neither text nor integer",
+        ),
+        pytest.param(
+            valid_payload(task_name="spending_approval"), id="version 2's task_name"
+        ),
+        pytest.param(
+            valid_payload(
+                errored_act={**valid_payload()["errored_act"], "model_event_id": "x"}
+            ),
+            id="version 2's model_event_id",
         ),
         pytest.param(
             valid_payload(capabilities={"details": None}), id="null capability details"
@@ -288,14 +297,14 @@ async def test_an_invalid_payload_gets_reparos_invalid_payload_error_and_close_1
             {k: v for k, v in valid_payload().items() if k != "contract_version"},  # pyright: ignore[reportAny]  # payload values are any JSON
             id="missing",
         ),
-        pytest.param(valid_payload(contract_version=1), id="older"),
-        pytest.param(valid_payload(contract_version=3), id="newer"),
-        pytest.param(valid_payload(contract_version=2.0), id="float"),
+        pytest.param(valid_payload(contract_version=2), id="version 2"),
+        pytest.param(valid_payload(contract_version=4), id="newer"),
+        pytest.param(valid_payload(contract_version=3.0), id="float"),
         pytest.param(["not", "an", "object"], id="JSON but not an object"),
-        pytest.param(valid_payload(contract_version=1, model=" "), id="checked first"),
+        pytest.param(valid_payload(contract_version=2, model=" "), id="checked first"),
     ],
 )
-async def test_any_contract_version_but_2_is_refused_like_reparo(
+async def test_any_contract_version_but_3_is_refused_like_reparo(
     payload: object,
 ) -> None:
     answer, close_code = await payload_answer(payload)
@@ -338,8 +347,8 @@ async def test_a_rejected_payload_is_logged_without_its_values(
 async def test_the_optional_payload_fields_are_accepted(
     capabilities: JsonObject,
 ) -> None:
-    entry = {**valid_payload()["ui_log"][0], "model_event_id": "open_requests"}
-    errored = {**valid_payload()["errored_act"], "model_event_id": 7}
+    entry = {**valid_payload()["ui_log"][0], "task_id": "open_requests"}
+    errored = {**valid_payload()["errored_act"], "task_id": 7}
     payload = valid_payload(
         ui_log=[entry],
         errored_act=errored,
@@ -362,7 +371,7 @@ async def test_fail_sends_done_with_success_false() -> None:
     assert done["type"] == "done"
     assert isinstance(done["id"], str)
     assert done["content"]["success"] is False
-    assert done["content"]["continue_from_model_event_id"] is None
+    assert done["content"]["continue_from_task_id"] is None
     assert close_code == 1000
     assert not reparo.script_exhausted
 
@@ -481,7 +490,7 @@ async def test_a_whole_recovery_plays_with_no_page() -> None:
         status = await report(reparo, recovery_id, reparo.robot_key, {"success": True})
 
     assert done["type"] == "done"
-    assert done["content"]["continue_from_model_event_id"] == "click_approve"
+    assert done["content"]["continue_from_task_id"] == "click_approve"
     assert status == 204
     assert reparo.reports == [Report(recovery_id=recovery_id, body={"success": True})]
 

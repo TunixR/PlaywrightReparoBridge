@@ -32,7 +32,7 @@ from reparo_playwright_bridge import Failure, RunResult
                 outcome="local",
                 reason="Process bug: ZeroDivisionError: division by zero",
                 failure=Failure(
-                    type="local", event_id="open_requests", loop_iteration=[]
+                    type="local", task_id="open_requests", loop_iteration=[]
                 ),
             ),
             "local at open_requests: Process bug: ZeroDivisionError: division by zero",
@@ -51,7 +51,7 @@ from reparo_playwright_bridge import Failure, RunResult
                 reason="Reparo could not recover the failure: no Approve button",
                 failure=Failure(
                     type="recovery_failed",
-                    event_id="click_approve",
+                    task_id="click_approve",
                     loop_iteration=[0],
                     error_code="ElementNotFound",
                     error_description="The Approve button was not found",
@@ -65,7 +65,7 @@ from reparo_playwright_bridge import Failure, RunResult
                 outcome="recovery_unavailable",
                 reason="no message from Reparo for 2 min",
                 failure=Failure(
-                    type="timeout", event_id="click_approve", loop_iteration=[1, 2]
+                    type="timeout", task_id="click_approve", loop_iteration=[1, 2]
                 ),
             ),
             "recovery_unavailable/timeout at click_approve #1#2: no message from Reparo for 2 min",
@@ -75,7 +75,7 @@ from reparo_playwright_bridge import Failure, RunResult
                 outcome="recovery_unavailable",
                 reason="Reparo rejected the payload",
                 failure=Failure(
-                    type="payload_rejected", event_id="click_approve", loop_iteration=[]
+                    type="payload_rejected", task_id="click_approve", loop_iteration=[]
                 ),
             ),
             "recovery_unavailable/payload_rejected at click_approve: Reparo rejected the payload",
@@ -83,15 +83,15 @@ from reparo_playwright_bridge import Failure, RunResult
         (
             RunResult(
                 outcome="continuation_rejected",
-                reason="unknown Event id: decide",
+                reason="unknown Task id: decide",
                 failure=Failure(
                     type="continuation_rejected",
-                    event_id="click_approve",
+                    task_id="click_approve",
                     loop_iteration=[0],
                 ),
                 recovery_id="r-3",
             ),
-            "continuation_rejected at click_approve #0, Recovery r-3: unknown Event id: decide",
+            "continuation_rejected at click_approve #0, Recovery r-3: unknown Task id: decide",
         ),
         (
             RunResult(
@@ -99,7 +99,7 @@ from reparo_playwright_bridge import Failure, RunResult
                 reason="Process bug: KeyError: 'amount'",
                 failure=Failure(
                     type="continuation_failed",
-                    event_id="read_request",
+                    task_id="read_request",
                     loop_iteration=[3],
                 ),
                 recovery_id="r-4",
@@ -129,11 +129,11 @@ def test_round_trips_through_json() -> None:
     result = RunResult(
         outcome="local",
         reason="Process bug: boom",
-        failure=Failure(type="local", event_id="e", loop_iteration=[]),
+        failure=Failure(type="local", task_id="e", loop_iteration=[]),
     )
 
     assert RunResult.model_validate_json(result.model_dump_json()) == result
-    assert result.model_dump(mode="json")["failure"]["event_id"] == "e"
+    assert result.model_dump(mode="json")["failure"]["task_id"] == "e"
 
 
 @pytest.mark.parametrize(

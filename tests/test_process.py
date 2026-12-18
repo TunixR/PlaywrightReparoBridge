@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 import xmlschema
 
-from reparo_playwright_bridge import CheckContext, EventContext, Process
+from reparo_playwright_bridge import CheckContext, Process, TaskContext
 
 BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
 
 
-async def _noop(_ctx: EventContext) -> None:
+async def _noop(_ctx: TaskContext) -> None:
     pass
 
 
@@ -20,18 +20,18 @@ def greet_process() -> Process:
     p = Process("greet", variables={"who": str})
     with p.activity("Open the greeter"):
 
-        @p.event("Open the greeter page")
-        async def open_greeter(_ctx: EventContext) -> None:
+        @p.task("Open the greeter page")
+        async def open_greeter(_ctx: TaskContext) -> None:
             pass
 
     with p.activity("Greet"):
 
-        @p.event('Type the name into "Name"')
-        async def type_name(_ctx: EventContext) -> None:
+        @p.task('Type the name into "Name"')
+        async def type_name(_ctx: TaskContext) -> None:
             pass
 
-        @p.event("Click Greet")
-        async def click_greet(_ctx: EventContext) -> None:
+        @p.task("Click Greet")
+        async def click_greet(_ctx: TaskContext) -> None:
             pass
 
     return p
@@ -50,24 +50,24 @@ def test_input_variables_reject_generic_aliases() -> None:
         _ = Process("p", variables={"pending": list[str]})
 
 
-def test_duplicate_event_ids_are_rejected() -> None:
+def test_duplicate_task_ids_are_rejected() -> None:
     p = Process("p")
     with p.activity("A"):
-        _ = p.event("first")(_noop)
+        _ = p.task("first")(_noop)
         with pytest.raises(ValueError, match="_noop"):
-            _ = p.event("second")(_noop)
+            _ = p.task("second")(_noop)
 
 
-def test_two_events_may_share_a_grounded_name() -> None:
+def test_two_tasks_may_share_a_grounded_name() -> None:
     p = Process("p")
     with p.activity("A"):
 
-        @p.event("Click OK")
-        async def first_ok(_ctx: EventContext) -> None:
+        @p.task("Click OK")
+        async def first_ok(_ctx: TaskContext) -> None:
             pass
 
-        @p.event("Click OK")
-        async def second_ok(_ctx: EventContext) -> None:
+        @p.task("Click OK")
+        async def second_ok(_ctx: TaskContext) -> None:
             pass
 
     assert p.to_model("compact").splitlines()[1:] == [
@@ -98,10 +98,10 @@ def test_activities_whose_ids_collide_are_rejected() -> None:
         pass
 
 
-def test_an_event_outside_an_activity_is_rejected() -> None:
+def test_a_task_outside_an_activity_is_rejected() -> None:
     p = Process("p")
     with pytest.raises(ValueError, match="_noop"):
-        _ = p.event("Click OK")(_noop)
+        _ = p.task("Click OK")(_noop)
 
 
 def test_nested_activities_are_rejected() -> None:
@@ -114,24 +114,24 @@ def test_nested_activities_are_rejected() -> None:
         pass
 
 
-def test_an_event_needs_a_grounded_name() -> None:
+def test_a_task_needs_a_grounded_name() -> None:
     p = Process("p")
     with p.activity("A"):
         with pytest.raises(TypeError, match="grounded name"):
-            _ = p.event(_noop)  # pyright: ignore[reportArgumentType]
+            _ = p.task(_noop)  # pyright: ignore[reportArgumentType]
         with pytest.raises(ValueError, match="grounded name"):
-            _ = p.event("  ")(_noop)
+            _ = p.task("  ")(_noop)
 
 
-def test_an_event_must_be_async() -> None:
+def test_a_task_must_be_async() -> None:
     p = Process("p")
     with p.activity("A"):
 
-        def not_async(_ctx: EventContext) -> None:
+        def not_async(_ctx: TaskContext) -> None:
             pass
 
         with pytest.raises(TypeError, match="not_async"):
-            _ = p.event("Click OK")(not_async)  # pyright: ignore[reportArgumentType]
+            _ = p.task("Click OK")(not_async)  # pyright: ignore[reportArgumentType]
 
 
 def test_a_failed_activity_block_leaves_the_builder_usable() -> None:
@@ -139,7 +139,7 @@ def test_a_failed_activity_block_leaves_the_builder_usable() -> None:
     with pytest.raises(RuntimeError), p.activity("A"):
         raise RuntimeError
     with p.activity("B"):
-        _ = p.event("Click OK")(_noop)
+        _ = p.task("Click OK")(_noop)
 
     assert p.to_model("compact").splitlines()[1:] == ['  _noop "Click OK"']
 
@@ -165,7 +165,9 @@ def test_bpmn_is_the_default_format() -> None:
     assert p.to_model() == p.to_model("bpmn")
 
 
-def test_bpmn_of_a_sequence_is_one_task_per_event_between_a_start_and_an_end() -> None:
+def test_bpmn_of_a_sequence_is_one_bpmn_task_per_task_between_a_start_and_an_end() -> (
+    None
+):
     root = ET.fromstring(greet_process().to_model("bpmn"))
 
     assert root.tag == f"{BPMN}definitions"
@@ -218,10 +220,10 @@ def test_bpmn_has_no_diagram_section() -> None:
     ]
 
 
-def test_bpmn_generated_ids_never_collide_with_event_ids() -> None:
+def test_bpmn_generated_ids_never_collide_with_task_ids() -> None:
     p = Process("start")
     with p.activity("A"):
-        for event_id in (
+        for task_id in (
             "start",
             "end",
             "process",
@@ -230,11 +232,11 @@ def test_bpmn_generated_ids_never_collide_with_event_ids() -> None:
             "StartEvent_1",
         ):
 
-            async def fn(_ctx: EventContext) -> None:
+            async def fn(_ctx: TaskContext) -> None:
                 pass
 
-            fn.__name__ = event_id
-            _ = p.event(f"Do {event_id}")(fn)
+            fn.__name__ = task_id
+            _ = p.task(f"Do {task_id}")(fn)
 
     root = ET.fromstring(p.to_model("bpmn"))
 
@@ -265,13 +267,13 @@ def _yes(_v: object) -> bool:
 @pytest.mark.parametrize(
     "declare_second",
     [
-        "event",
+        "task",
         "gateway",
         "loop",
     ],
 )
-@pytest.mark.parametrize("declare_first", ["event", "gateway", "loop"])
-def test_gateway_loop_and_event_ids_share_one_namespace(
+@pytest.mark.parametrize("declare_first", ["task", "gateway", "loop"])
+def test_gateway_loop_and_task_ids_share_one_namespace(
     declare_first: str, declare_second: str
 ) -> None:
     p = Process("p")
@@ -279,13 +281,13 @@ def test_gateway_loop_and_event_ids_share_one_namespace(
 
     def declare(kind: str) -> None:
         match kind:
-            case "event":
+            case "task":
                 with p.activity(f"A {next(names)}"):
 
-                    async def decide(_ctx: EventContext) -> None:
+                    async def decide(_ctx: TaskContext) -> None:
                         pass
 
-                    _ = p.event("Decide")(decide)
+                    _ = p.task("Decide")(decide)
             case "gateway":
                 with p.if_("decide", _yes, label="yes"):
                     pass
@@ -310,21 +312,21 @@ def test_ids_the_bpmn_export_generates_are_reserved(block: str, generated: str) 
             with p.for_each("decide", over="items", as_="item"):
                 pass
 
-    def declare_event(p: Process) -> None:
-        async def fn(_ctx: EventContext) -> None:
+    def declare_task(p: Process) -> None:
+        async def fn(_ctx: TaskContext) -> None:
             pass
 
         fn.__name__ = generated
         with p.activity("A"):
-            _ = p.event("Do it")(fn)
+            _ = p.task("Do it")(fn)
 
     before = Process("p")
     declare_block(before)
     with pytest.raises(ValueError, match=generated):
-        declare_event(before)
+        declare_task(before)
 
     after = Process("p")
-    declare_event(after)
+    declare_task(after)
     with pytest.raises(ValueError, match=generated):
         declare_block(after)
 
@@ -364,7 +366,7 @@ def test_elif_and_else_need_an_if_right_before_them(keyword: str) -> None:
     with p.if_("decide", _yes, label="yes"):
         pass
     with p.activity("A"):
-        _ = p.event("Click OK")(_noop)
+        _ = p.task("Click OK")(_noop)
     with pytest.raises(ValueError, match=keyword):
         follow(p)
 
@@ -402,31 +404,31 @@ def test_a_loop_cannot_bind_its_item_to_its_list() -> None:
 # --------------------------------------------------------------------------- gateways and loops: export
 
 
-def _event(p: Process, event_id: str, name: str) -> None:
-    async def fn(_ctx: EventContext) -> None:
+def _task(p: Process, task_id: str, name: str) -> None:
+    async def fn(_ctx: TaskContext) -> None:
         pass
 
-    fn.__name__ = event_id
-    with p.activity(f"Activity of {event_id}"):
-        _ = p.event(name)(fn)
+    fn.__name__ = task_id
+    with p.activity(f"Activity of {task_id}"):
+        _ = p.task(name)(fn)
 
 
 def spending_process() -> Process:
     """A loop with an XOR (if / elif / else) inside it, and a nested loop in one arm."""
     p = Process("spending", variables={"pending": list})
-    _event(p, "open_requests", "Open the requests page")
+    _task(p, "open_requests", "Open the requests page")
     with p.for_each("each_request", over="pending", as_="request_id"):
-        _event(p, "open_request", "Open the request")
+        _task(p, "open_request", "Open the request")
         with p.if_("decide", _yes, label="amount within limit"):
-            _event(p, "click_approve", "Click Approve")
+            _task(p, "click_approve", "Click Approve")
         with p.elif_(_yes, label="amount over the limit"):
             with p.for_each("each_reason", over="reasons", as_="reason"):
-                _event(p, "pick_reason", "Pick the reason")
-            _event(p, "click_reject", "Click Reject")
+                _task(p, "pick_reason", "Pick the reason")
+            _task(p, "click_reject", "Click Reject")
         with p.else_():
-            _event(p, "click_hold", "Click Hold")
-        _event(p, "return_to_list", "Return to the list")
-    _event(p, "read_final_budget", "Read the final budget")
+            _task(p, "click_hold", "Click Hold")
+        _task(p, "return_to_list", "Return to the list")
+    _task(p, "read_final_budget", "Read the final budget")
     return p
 
 
@@ -529,7 +531,7 @@ def test_bpmn_of_a_loop_is_a_head_merge_and_a_next_split_with_a_back_edge() -> N
 def test_bpmn_of_an_xor_with_no_else_has_an_otherwise_path_to_the_join() -> None:
     p = Process("p")
     with p.if_("decide", _yes, label="yes"):
-        _event(p, "do_it", "Do it")
+        _task(p, "do_it", "Do it")
 
     _, _, flows = _graph(p)
 
@@ -592,7 +594,7 @@ def bpmn_schema() -> xmlschema.XMLSchema:
 def _no_else() -> Process:
     p = Process("no_else")
     with p.if_("decide", _yes, label="yes"):
-        _event(p, "do_it", "Do it")
+        _task(p, "do_it", "Do it")
     return p
 
 

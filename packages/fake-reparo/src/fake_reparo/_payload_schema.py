@@ -35,14 +35,14 @@ class _Strict(BaseModel):
 
 
 class _EventFields(_Strict):
-    """The fields a UI log entry and the errored act share: which Event, and what it did."""
+    """The fields a UI log entry and the errored act share: which Event, of which Task, and what it did."""
 
     case_id: str
     activity_id: str | None
     activity_name: str | None
     event_id: str
     event_name: str | None
-    model_event_id: str | None = None
+    task_id: str | None = None
     action_type: str
     application: str | None
     input: str | None
@@ -52,7 +52,7 @@ class _EventFields(_Strict):
     def _normalize_required_id(cls, value: object) -> str:
         return _required_id(value)
 
-    @field_validator("activity_id", "model_event_id", mode="before")
+    @field_validator("activity_id", "task_id", mode="before")
     @classmethod
     def _normalize_optional_id(cls, value: object) -> str | None:
         return _optional_id(value)
@@ -102,15 +102,15 @@ class RecoveryCapabilities(_Strict):
         return value
 
 
-type ContractVersion = Literal[2]
+type ContractVersion = Literal[3]
 
-CONTRACT_VERSION: Final[ContractVersion] = 2
+CONTRACT_VERSION: Final[ContractVersion] = 3
 """The one Contract version Reparo speaks, checked before the rest of the payload."""
 
 
 class RecoveryPayload(_Strict):
     contract_version: ContractVersion
-    task_name: str
+    process_name: str
     platform: str
     os: str
     variables: dict[str, object] = Field(default_factory=dict)

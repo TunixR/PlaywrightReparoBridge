@@ -8,9 +8,9 @@ from playwright.async_api import BrowserContext
 import reparo_playwright_bridge
 from reparo_playwright_bridge import (
     CheckContext,
-    EventContext,
     Process,
     ReparoSettings,
+    TaskContext,
     run,
 )
 from reparo_playwright_bridge.testing import (
@@ -41,12 +41,12 @@ def test_the_logger_tree_has_only_a_null_handler() -> None:
         assert logger.propagate
 
 
-def one_event(body_raises: bool) -> Process:
+def one_task(body_raises: bool) -> Process:
     p = Process("logged")
     with p.activity("Do it"):
 
-        @p.event("Do the thing")
-        async def do_it(ctx: EventContext) -> None:
+        @p.task("Do the thing")
+        async def do_it(ctx: TaskContext) -> None:
             if body_raises:
                 raise RuntimeError("boom")
             _ = await ctx.page.locator("body").inner_text()
@@ -67,7 +67,7 @@ async def test_a_run_logs_its_start_and_exactly_one_outcome_line(
     caplog.set_level(logging.DEBUG, logger=PACKAGE)
 
     result = await run(
-        one_event(body_raises), context=context, reparo=reparo, case_id="case-7"
+        one_task(body_raises), context=context, reparo=reparo, case_id="case-7"
     )
 
     run_records = [r for r in caplog.records if r.name == f"{PACKAGE}.run"]
@@ -86,9 +86,9 @@ async def test_event_log_lines_carry_structured_extras(
 ) -> None:
     caplog.set_level(logging.DEBUG, logger=PACKAGE)
 
-    _ = await run(one_event(False), context=context, reparo=reparo, case_id=9)
+    _ = await run(one_task(False), context=context, reparo=reparo, case_id=9)
 
-    event_lines = [r for r in caplog.records if getattr(r, "event_id", None) == "do_it"]
+    event_lines = [r for r in caplog.records if getattr(r, "task_id", None) == "do_it"]
     assert event_lines
     for record in event_lines:
         assert getattr(record, "case_id", None) == 9
@@ -106,7 +106,7 @@ FORM = """
 <p id="status">pending</p>
 """
 
-# Event bodies use these by name, so a traceback's source lines never show the values.
+# Task bodies use these by name, so a traceback's source lines never show the values.
 INPUT_VALUE = "input-value-R4"
 WRITTEN_VALUE = "written-value-W8"
 CONTINUED_VALUE = "continued-value-C2"
@@ -123,26 +123,26 @@ def form_process(*, fail_on: Literal["click", "fill"]) -> Process:
     p = Process("never logged", variables={"customer": str})
     with p.activity("Fill the form"):
 
-        @p.event("Open the form")
-        async def open_form(ctx: EventContext) -> None:
+        @p.task("Open the form")
+        async def open_form(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/form")
 
-        @p.event("Fill the note")
-        async def fill_note(ctx: EventContext) -> None:
+        @p.task("Fill the note")
+        async def fill_note(ctx: TaskContext) -> None:
             ctx.vars["note"] = WRITTEN_VALUE
             selector = "#missing" if fail_on == "fill" else "#note"
             await ctx.page.locator(selector).fill(FILLED_TEXT, timeout=300)
 
-        @p.event("Type in the note")
-        async def type_note(ctx: EventContext) -> None:
+        @p.task("Type in the note")
+        async def type_note(ctx: TaskContext) -> None:
             await ctx.page.locator("#note").press_sequentially(TYPED_TEXT)
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             await ctx.page.locator("#approve").click(timeout=300)
 
-        @p.event("Read the status")
-        async def read_status(ctx: EventContext) -> None:
+        @p.task("Read the status")
+        async def read_status(ctx: TaskContext) -> None:
             ctx.vars["status"] = await ctx.page.locator("#status").text_content()
 
     @p.completion_check("The request is approved")
@@ -256,6 +256,6 @@ async def test_recovery_lines_carry_the_failing_events_extras_and_every_line_the
     # Recovery started, connect attempt, payload sent, Observations and actions, done received.
     assert len(recovery) >= 5
     for record in recovery:
-        assert getattr(record, "event_id", None) == "click_approve", record.getMessage()
+        assert getattr(record, "task_id", None) == "click_approve", record.getMessage()
         assert getattr(record, "loop_iteration", None) == []
         assert getattr(record, "activity_id", None) == "fill_the_form"

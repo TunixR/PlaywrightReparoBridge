@@ -12,10 +12,10 @@ from playwright.async_api import BrowserContext
 
 from reparo_playwright_bridge import (
     CheckContext,
-    EventContext,
     Process,
     ReparoSettings,
     RunResult,
+    TaskContext,
     run,
 )
 from reparo_playwright_bridge.testing import (
@@ -36,29 +36,29 @@ def settings(reparo: FakeReparo) -> ReparoSettings:
 def approval_process(trail: list[str], *, failures: int = 1) -> Process:
     """open_page -> click_approve (a UI failure on its first `failures` attempts) -> read_status.
 
-    Each Event that runs to its end appends its id to `trail`.
+    Each Task appends its id to `trail` each time it runs to its end.
     """
     attempts: list[None] = []
     p = Process("approve requests")
     with p.activity("Open the requests"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
             trail.append("open_page")
 
     with p.activity("Approve the request"):
 
-        @p.event("Click Approve")
-        async def click_approve(ctx: EventContext) -> None:
+        @p.task("Click Approve")
+        async def click_approve(ctx: TaskContext) -> None:
             attempts.append(None)
             if len(attempts) <= failures:
                 ctx.fail("The Approve button is disabled.", code="ApproveDisabled")
             _ = await ctx.page.locator("#status").inner_text()
             trail.append("click_approve")
 
-        @p.event("Read the status")
-        async def read_status(ctx: EventContext) -> None:
+        @p.task("Read the status")
+        async def read_status(ctx: TaskContext) -> None:
             ctx.vars["status"] = await ctx.page.locator("#status").inner_text()
             trail.append("read_status")
 
@@ -79,7 +79,7 @@ async def recover(
     return result, reparo
 
 
-async def test_continuing_at_a_later_event_skips_ahead_and_completes(
+async def test_continuing_at_a_later_task_skips_ahead_and_completes(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -99,30 +99,30 @@ async def test_continuing_at_a_later_event_skips_ahead_and_completes(
 
 
 @pytest.mark.parametrize(
-    ("event_id", "expected_trail"),
+    ("task_id", "expected_trail"),
     [
         ("click_approve", ["open_page", "click_approve", "read_status"]),
         ("open_page", ["open_page", "open_page", "click_approve", "read_status"]),
     ],
 )
-async def test_continuing_at_the_errored_or_an_earlier_event_runs_from_there(
+async def test_continuing_at_the_errored_or_an_earlier_task_runs_from_there(
     context: BrowserContext,
     site: FixtureServer,
-    event_id: str,
+    task_id: str,
     expected_trail: list[str],
 ) -> None:
     _ = site.page("/page", PAGE)
     trail: list[str] = []
 
     result, _reparo = await recover(
-        context, approval_process(trail), [Continue(event_id, [])]
+        context, approval_process(trail), [Continue(task_id, [])]
     )
 
     assert result.outcome == "completed"
     assert trail == expected_trail
 
 
-async def test_the_resumed_event_is_a_new_logged_event_with_the_next_number(
+async def test_the_resumed_task_yields_a_new_event_with_the_next_number(
     context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -134,15 +134,11 @@ async def test_the_resumed_event_is_a_new_logged_event_with_the_next_number(
 
     assert result.outcome == "completed"
     assert reparo.payloads[0]["errored_act"]["event_id"] == "2"
-    logged = [
-        r.getMessage()
-        for r in caplog.records
-        if r.getMessage().startswith("Logged event ")
-    ]
+    logged = [r.getMessage() for r in caplog.records if " logged: " in r.getMessage()]
     expected = [
-        "Logged event 1: Open the page (",
-        "Logged event 3: Click Approve (",
-        "Logged event 4: Read the status (",
+        "Event 1 logged: Open the page (",
+        "Event 3 logged: Click Approve (",
+        "Event 4 logged: Read the status (",
     ]
     assert len(logged) == len(expected)
     assert all(m.startswith(e) for m, e in zip(logged, expected, strict=True))
@@ -162,7 +158,7 @@ def with_status_check(process: Process, expected: str) -> Process:
 @pytest.mark.parametrize(
     ("expected", "outcome"), [("approved", "completed"), ("rejected", "checks_failed")]
 )
-async def test_process_finished_runs_no_more_events_and_checks_the_returned_variables(
+async def test_process_finished_runs_no_more_tasks_and_checks_the_returned_variables(
     context: BrowserContext, site: FixtureServer, expected: str, outcome: str
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -194,8 +190,8 @@ def structured_process(trail: list[str]) -> Process:
     with p.for_each("each_item", over="items", as_="item"):
         with p.activity("Look at the item"):
 
-            @p.event("Read the item")
-            async def read_item(ctx: EventContext) -> None:
+            @p.task("Read the item")
+            async def read_item(ctx: TaskContext) -> None:
                 _ = await ctx.page.locator("#status").inner_text()
                 trail.append("read_item")
 
@@ -204,8 +200,8 @@ def structured_process(trail: list[str]) -> Process:
             p.activity("Accept the item"),
         ):
 
-            @p.event("Click Accept")
-            async def accept_item(ctx: EventContext) -> None:
+            @p.task("Click Accept")
+            async def accept_item(ctx: TaskContext) -> None:
                 _ = await ctx.page.locator("#status").inner_text()
                 trail.append("accept_item")
 
@@ -218,14 +214,14 @@ def structured_process(trail: list[str]) -> Process:
         ([Continue("decide", [0])], "decide"),
         ([Continue("each_item", [])], "each_item"),
         ([Continue("1", [])], "'1'"),
-        ([Continue("no_such_event", [])], "no_such_event"),
-        ([Continue(None, [])], "names no Event"),
+        ([Continue("no_such_task", [])], "no_such_task"),
+        ([Continue(None, [])], "names no Task"),
         ([Continue("read_status", [0])], "read_status"),
         ([Continue("read_item", [])], "read_item"),
         ([Continue("accept_item", [0, 0])], "accept_item"),
     ],
 )
-async def test_an_answer_naming_no_event_or_the_wrong_number_of_passes_is_rejected(
+async def test_an_answer_naming_no_task_or_the_wrong_number_of_passes_is_rejected(
     context: BrowserContext, site: FixtureServer, script: list[Step], in_reason: str
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -238,7 +234,7 @@ async def test_an_answer_naming_no_event_or_the_wrong_number_of_passes_is_reject
     assert result.outcome == "continuation_rejected"
     assert result.failure is not None
     assert result.failure.type == "continuation_rejected"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert result.reason is not None
     assert in_reason in result.reason
     assert trail == ["open_page"]
@@ -340,7 +336,7 @@ async def test_the_continuation_point_and_changed_variable_names_are_logged_at_i
     assert len(continuation) == 1
     assert continuation[0].levelno == logging.INFO
     assert continuation[0].getMessage() == (
-        "Continuation: resuming at Event read_status; changed Variables: b, c"
+        "Continuation: resuming at Task read_status; changed Variables: b, c"
     )
     everything = "\n".join(r.getMessage() for r in caplog.records)
     assert "9137" not in everything
@@ -361,7 +357,7 @@ async def test_a_second_ui_failure_is_not_handed_over_and_ends_continuation_fail
     assert result.outcome == "continuation_failed"
     assert result.failure is not None
     assert result.failure.type == "continuation_failed"
-    assert result.failure.event_id == "click_approve"
+    assert result.failure.task_id == "click_approve"
     assert result.failure.error_code == "ApproveDisabled"
     assert result.reason is not None
     assert result.reason.startswith("UI failure: ")
@@ -375,22 +371,22 @@ async def test_a_second_ui_failure_is_not_handed_over_and_ends_continuation_fail
 
 
 def failing_after(
-    process: Process, body: Callable[[EventContext], Awaitable[None]]
+    process: Process, body: Callable[[TaskContext], Awaitable[None]]
 ) -> Process:
     with process.activity("Wrap up"):
 
-        @process.event("Wrap up")
-        async def wrap_up(ctx: EventContext) -> None:
+        @process.task("Wrap up")
+        async def wrap_up(ctx: TaskContext) -> None:
             await body(ctx)
 
     return process
 
 
-async def _divide_by_zero(ctx: EventContext) -> None:
+async def _divide_by_zero(ctx: TaskContext) -> None:
     ctx.vars["ratio"] = 1 / 0
 
 
-async def _unreachable_service(ctx: EventContext) -> None:
+async def _unreachable_service(ctx: TaskContext) -> None:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = int(s.getsockname()[1])
@@ -426,7 +422,7 @@ def with_hook_returning_unnamed_variables(process: Process) -> Process:
 
 
 @pytest.mark.parametrize(
-    ("build", "variables", "kind", "event_id"),
+    ("build", "variables", "kind", "task_id"),
     [
         (
             lambda: failing_after(approval_process([]), _divide_by_zero),
@@ -470,7 +466,7 @@ async def test_any_failure_after_a_continuation_ends_continuation_failed(
     build: Callable[[], Process],
     variables: dict[str, object],
     kind: str,
-    event_id: str | None,
+    task_id: str | None,
 ) -> None:
     _ = site.page("/page", PAGE)
 
@@ -481,7 +477,7 @@ async def test_any_failure_after_a_continuation_ends_continuation_failed(
     assert result.outcome == "continuation_failed"
     assert result.failure is not None
     assert result.failure.type == "continuation_failed"
-    assert result.failure.event_id == event_id
+    assert result.failure.task_id == task_id
     assert result.reason is not None
     assert result.reason.startswith(f"{kind}: ")
     assert result.recovery_id is not None
@@ -503,8 +499,8 @@ def nested_loop_process(trail: list[str], *, fail_at: str = "b1") -> Process:
     p = Process("handle orders")
     with p.activity("Open the orders"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
     with (
@@ -513,8 +509,8 @@ def nested_loop_process(trail: list[str], *, fail_at: str = "b1") -> Process:
         p.activity("Handle the line"),
     ):
 
-        @p.event("Handle the line")
-        async def handle_line(ctx: EventContext) -> None:
+        @p.task("Handle the line")
+        async def handle_line(ctx: TaskContext) -> None:
             line = ctx.vars["line"]
             if line == fail_at and not failed:
                 failed.append(None)
@@ -565,7 +561,7 @@ async def test_loop_item_variables_are_rebound_from_their_lists_never_taken_from
         if r.getMessage().startswith("Continuation:")
     ]
     assert continuation == [
-        "Continuation: resuming at Event handle_line #1#1; no Variables changed"
+        "Continuation: resuming at Task handle_line #1#1; no Variables changed"
     ]
 
 
@@ -607,14 +603,14 @@ async def test_a_pass_beyond_its_list_is_rejected(
 def routing_process(trail: list[str]) -> Process:
     """open_page, then gateway `route`: `review_large` if the amount is over 100, else `approve_small`.
 
-    `review_large` is a UI failure the first time it runs; each Event appends its id to `trail`.
+    `review_large` is a UI failure the first time it runs; each Task appends its id to `trail`.
     """
     failed: list[None] = []
     p = Process("route requests")
     with p.activity("Open the requests"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
     with (
@@ -622,8 +618,8 @@ def routing_process(trail: list[str]) -> Process:
         p.activity("Review the request"),
     ):
 
-        @p.event("Review the request")
-        async def review_large(ctx: EventContext) -> None:
+        @p.task("Review the request")
+        async def review_large(ctx: TaskContext) -> None:
             if not failed:
                 failed.append(None)
                 ctx.fail("The Review button is missing.", code="ReviewMissing")
@@ -632,8 +628,8 @@ def routing_process(trail: list[str]) -> Process:
 
     with p.else_(), p.activity("Approve the request"):
 
-        @p.event("Approve the request")
-        async def approve_small(ctx: EventContext) -> None:
+        @p.task("Approve the request")
+        async def approve_small(ctx: TaskContext) -> None:
             _ = await ctx.page.locator("body").inner_text()
             trail.append("approve_small")
 
@@ -704,29 +700,29 @@ def loop_xor_loop_process(trail: list[str]) -> Process:
 
     A big order (over 2 lines) runs `flag_order`, then `each_line` over the order itself, holding
     `handle_line`, a UI failure the first time it sees b1. Otherwise, `pass_order` runs.
-    Each Event appends what it handled to `trail`.
+    Each Task appends what it handled to `trail`.
     """
     failed: list[None] = []
     p = Process("handle orders by size")
     with p.activity("Open the orders"):
 
-        @p.event("Open the page")
-        async def open_page(ctx: EventContext) -> None:
+        @p.task("Open the page")
+        async def open_page(ctx: TaskContext) -> None:
             _ = await ctx.page.goto("/page")
 
     with p.for_each("each_order", over="orders", as_="order"):
         with p.activity("Note the order"):
 
-            @p.event("Note the order")
-            async def note_order(ctx: EventContext) -> None:
+            @p.task("Note the order")
+            async def note_order(ctx: TaskContext) -> None:
                 _ = await ctx.page.locator("body").inner_text()
                 trail.append(f"note {ctx.vars['order'][0][0]}")
 
         with p.if_("size", lambda v: len(v["order"]) > 2, label="big order"):
             with p.activity("Flag the order"):
 
-                @p.event("Flag the order")
-                async def flag_order(ctx: EventContext) -> None:
+                @p.task("Flag the order")
+                async def flag_order(ctx: TaskContext) -> None:
                     _ = await ctx.page.locator("body").inner_text()
                     trail.append(f"flag {ctx.vars['order'][0][0]}")
 
@@ -735,8 +731,8 @@ def loop_xor_loop_process(trail: list[str]) -> Process:
                 p.activity("Handle the line"),
             ):
 
-                @p.event("Handle the line")
-                async def handle_line(ctx: EventContext) -> None:
+                @p.task("Handle the line")
+                async def handle_line(ctx: TaskContext) -> None:
                     line = ctx.vars["line"]
                     if line == "b1" and not failed:
                         failed.append(None)
@@ -746,8 +742,8 @@ def loop_xor_loop_process(trail: list[str]) -> Process:
 
         with p.else_(), p.activity("Pass the order"):
 
-            @p.event("Pass the order")
-            async def pass_order(ctx: EventContext) -> None:
+            @p.task("Pass the order")
+            async def pass_order(ctx: TaskContext) -> None:
                 _ = await ctx.page.locator("body").inner_text()
                 trail.append(f"pass {ctx.vars['order'][0][0]}")
 
@@ -789,7 +785,7 @@ async def test_resuming_in_a_loop_inside_an_xor_arm_inside_a_loop(
     )
 
     assert result.outcome == "completed"
-    # Up to the failure at b1; from the named passes, skipping the Events before the resumed one;
+    # Up to the failure at b1; from the named passes, skipping the Tasks before the resumed one;
     # then the next order runs in full, its gateway decided by its conditions.
     assert trail == [
         *["note a", "pass a", "note b", "flag b", "b0"],

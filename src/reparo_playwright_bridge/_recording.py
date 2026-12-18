@@ -50,7 +50,7 @@ class Recorder:
 
     def __init__(self, event_label: str) -> None:
         self.event_label: str = event_label
-        """The Event as log lines name it (`click_approve #0`), for the Process bugs it raises."""
+        """The Event as log lines name it, by Task id and pass (`click_approve #0`), for the Process bugs it raises."""
         self.application: str | None = None
         """The page title at Event start, else the URL host; set by `open`."""
         self._action: LoggedCall | None = None
@@ -76,7 +76,7 @@ class Recorder:
         if self._attempted_action is not None:
             self._broken = ProcessBug(
                 f"Event {self.event_label} performed a second action ({method}) after its"
-                + f" {self._attempted_action.action_type}; an Event performs exactly one action"
+                + f" {self._attempted_action.action_type}; a Task performs exactly one action"
             )
             raise self._broken
         self._attempted_action = attempt
@@ -97,7 +97,7 @@ class Recorder:
         call = self._action or self._read
         if call is None:
             raise ProcessBug(
-                f"Event {self.event_label} performed no logged call; an Event performs one"
+                f"Event {self.event_label} performed no logged call; a Task performs one"
                 + " action or at least one read"
             )
         return call
