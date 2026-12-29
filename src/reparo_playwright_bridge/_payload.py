@@ -149,8 +149,6 @@ def build_payload(
         "errored_act": errored_act,
         "model": model,
         "capabilities": capabilities,
-        # The Activity's own task, else its name: Reparo's evals need one.
-        "recovery_task": errored.task.activity.recovery_task
-        or errored.task.activity.name,
+        "recovery_task": errored.task.activity.recovery_task,
     }
     return Payload(body, len(entries), len(variables), len(model.encode()))

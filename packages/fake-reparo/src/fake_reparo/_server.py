@@ -36,7 +36,6 @@ log = logging.getLogger("fake_reparo")
 log.addHandler(logging.NullHandler())
 
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
-AGENT_ID_HEADER = "X-AGENT-ID"
 PING_INTERVAL = 10.0
 INVALID_RECOVERY_PAYLOAD = "INVALID_RECOVERY_PAYLOAD"
 UNSUPPORTED_CONTRACT_VERSION = "UNSUPPORTED_CONTRACT_VERSION"
@@ -70,8 +69,7 @@ class FakeReparo:
     """Plays one hand-written Recovery script per payload, and records what the robot sent.
 
     `async with FakeReparo(script) as reparo:` serves the recovery WebSocket and
-    `POST report_result` on localhost. Point the Bridge at `reparo.url` with `reparo.robot_key`;
-    give it `reparo.agent_id` too to reach the eval endpoint, which plays the same script.
+    `POST report_result` on localhost. Point the Bridge at `reparo.url` with `reparo.robot_key`.
 
     It checks every reply to its own screenshot requests (`Observe`, `Act`): one binary JPEG,
     within 15 s, at `expected_size` if given. A violation, or a broken script, is recorded in
@@ -97,8 +95,6 @@ class FakeReparo:
         self._expected_size: Size | None = expected_size
         self.ping_interval: float = ping_interval
         self.robot_key: str = secrets.token_urlsafe(16)
-        self.agent_id: str = str(uuid.uuid4())
-        """The one GUI agent the eval endpoint accepts as `X-AGENT-ID`."""
         self.payloads: list[JsonObject] = []
         self.replies: list[object] = []
         self.aborts: list[JsonObject] = []
@@ -135,7 +131,6 @@ class FakeReparo:
     async def __aenter__(self) -> Self:
         app = web.Application()
         _ = app.router.add_get("/recovery/robot_exception/ws", self._recovery_ws)
-        _ = app.router.add_get("/evals/recovery/ws", self._recovery_ws)
         _ = app.router.add_post(
             "/recovery/report_result/{recovery_id}", self._report_result
         )
@@ -183,15 +178,9 @@ class FakeReparo:
         return web.Response(status=204)
 
     async def _recovery_ws(self, request: web.Request) -> web.StreamResponse:
-        """Refuse a wrong Robot key or agent id with HTTP 403 before accepting, as Reparo does."""
+        """Refuse a wrong Robot key with HTTP 403 before accepting, as Reparo does."""
         if request.headers.get(ROBOT_KEY_HEADER) != self.robot_key:
             log.warning("FakeReparo rejected a robot key (HTTP 403)")
-            return web.Response(status=403)
-        if (
-            request.path == "/evals/recovery/ws"
-            and request.headers.get(AGENT_ID_HEADER) != self.agent_id
-        ):
-            log.warning("FakeReparo rejected an agent id (HTTP 403)")
             return web.Response(status=403)
         ws = web.WebSocketResponse(max_msg_size=0)
         _ = await ws.prepare(request)

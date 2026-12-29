@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import uuid
 from typing import Any, cast
 
 import aiohttp
@@ -30,7 +29,6 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 type JsonObject = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # decoded frames hold any JSON
 
 WS_PATH = "/recovery/robot_exception/ws"
-EVAL_WS_PATH = "/evals/recovery/ws"
 CONTINUE = Continue("click_approve", [0])
 
 
@@ -162,29 +160,25 @@ async def test_continue_sends_the_variables_it_is_given_and_process_finished() -
     }
 
 
-@pytest.mark.parametrize(
-    ("path", "wrong_key", "wrong_agent_id"),
-    [
-        pytest.param(WS_PATH, True, False, id="wrong robot key"),
-        pytest.param(EVAL_WS_PATH, True, False, id="wrong robot key, eval"),
-        pytest.param(EVAL_WS_PATH, False, True, id="wrong agent id, eval"),
-    ],
-)
-async def test_a_refused_handshake_gets_403_before_the_socket_is_accepted(
-    path: str, wrong_key: bool, wrong_agent_id: bool
-) -> None:
+async def test_a_wrong_robot_key_gets_403_before_the_socket_is_accepted() -> None:
     async with FakeReparo([CONTINUE]) as reparo:
-        headers = {
-            "X-ROBOT-KEY": "not-the-key" if wrong_key else reparo.robot_key,
-            "X-AGENT-ID": str(uuid.uuid4()) if wrong_agent_id else reparo.agent_id,
-        }
-        ws_url = "ws" + reparo.url.removeprefix("http") + path
         with pytest.raises(InvalidStatus) as refused:
-            async with connect(ws_url, additional_headers=headers):
+            async with open_socket(reparo, "not-the-key"):
                 pass
 
     assert refused.value.response.status_code == 403
     assert reparo.payloads == []
+
+
+async def test_there_is_no_eval_endpoint() -> None:
+    async with FakeReparo([CONTINUE]) as reparo:
+        url = "ws" + reparo.url.removeprefix("http") + "/evals/recovery/ws"
+        headers = {"X-ROBOT-KEY": reparo.robot_key}
+        with pytest.raises(InvalidStatus) as refused:
+            async with connect(url, additional_headers=headers):
+                pass
+
+    assert refused.value.response.status_code == 404
 
 
 def test_the_fake_pings_every_10_seconds_by_default() -> None:

@@ -29,7 +29,7 @@ class FakeReparo(fake_reparo.FakeReparo):
 
     `context` is needed only to resolve `Locate` targets and to check screenshot replies against
     the viewport size. Point `ReparoSettings(base_url=reparo.url, robot_key=reparo.robot_key)` at
-    it; add `eval_agent_id=reparo.agent_id` to reach it on the eval endpoint.
+    it.
     """
 
     def __init__(

@@ -30,20 +30,12 @@ from reparo_playwright_bridge._result import FailedOutcome, FailureType
 from reparo_playwright_bridge._settings import ReparoSettings
 
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
-AGENT_ID_HEADER = "X-AGENT-ID"
-"""The GUI agent an eval runs against (`ReparoSettings.eval_agent_id`)."""
 INVALID_RECOVERY_PAYLOAD = "INVALID_RECOVERY_PAYLOAD"
 UNSUPPORTED_CONTRACT_VERSION = "UNSUPPORTED_CONTRACT_VERSION"
 """Reparo speaks another Contract version; its content names both versions."""
-EVAL_VALIDATION_ERROR = "VALIDATION_ERROR"
-"""The eval endpoint's code for a payload or recovery task it can't use."""
-_PAYLOAD_REJECTED_CODES = (
-    INVALID_RECOVERY_PAYLOAD,
-    UNSUPPORTED_CONTRACT_VERSION,
-    EVAL_VALIDATION_ERROR,
-)
+_PAYLOAD_REJECTED_CODES = (INVALID_RECOVERY_PAYLOAD, UNSUPPORTED_CONTRACT_VERSION)
 REJECTED_KEY_STATUS = 403
-"""Reparo refuses a Robot key or agent id with HTTP 403 on the handshake, before accepting."""
+"""Reparo refuses a Robot key with HTTP 403 on the handshake, before accepting."""
 CONNECT_BACKOFF = (1.0, 2.0, 4.0)
 """Seconds before each retry; later retries keep the last value."""
 
@@ -94,11 +86,8 @@ class Ended:
         return cls("recovery_unavailable", failure_type, reason)
 
     @classmethod
-    def key_rejected(cls, how: str, settings: ReparoSettings) -> Self:
-        what = (
-            "robot key" if settings.eval_agent_id is None else "robot key or agent id"
-        )
-        return cls("local", "local", f"Reparo rejected the {what} ({how})")
+    def key_rejected(cls, how: str) -> Self:
+        return cls("local", "local", f"Reparo rejected the robot key ({how})")
 
     @classmethod
     def infrastructure(cls, reason: str) -> Self:
@@ -115,9 +104,6 @@ async def recover(
     recovery: str,
 ) -> Done | Ended:
     """Connect, send `payload`, and serve Reparo until it ends the Recovery.
-
-    With `settings.eval_agent_id`, this is an eval: the payload goes to the eval endpoint, and
-    Reparo's `eval_result` stands in for `done`.
 
     Connecting is retried; once the payload is sent the bridge never reconnects, so a reconnect
     can never start a second Recovery. `handler` serves Reparo's Observations and Recovery
@@ -143,12 +129,6 @@ async def recover(
                     payload.variable_count,
                     extra=dict(extra),
                 )
-                if settings.eval_agent_id is not None:
-                    recovery_log.info(
-                        "evaluating GUI agent %s",
-                        settings.eval_agent_id,
-                        extra=dict(extra),
-                    )
                 timer = _Timer(settings.silence_timeout, settings.recovery_deadline)
                 session = handler.recovering(context, extra)
                 return await _serve(ws, timer, watch, session, recovery, extra)
@@ -163,11 +143,9 @@ async def _connect(
 ) -> ClientConnection | Ended:
     """Open the recovery WebSocket in up to `connect_attempts` attempts.
 
-    A rejected robot key (or agent id) is never retried.
+    A rejected robot key is never retried.
     """
     headers = {ROBOT_KEY_HEADER: settings.robot_key.get_secret_value()}
-    if settings.eval_agent_id is not None:
-        headers[AGENT_ID_HEADER] = str(settings.eval_agent_id)
     attempts = settings.connect_attempts
     for attempt in range(1, attempts + 1):
         recovery_log.debug(
@@ -180,7 +158,7 @@ async def _connect(
         except InvalidStatus as exc:
             status = exc.response.status_code
             if status == REJECTED_KEY_STATUS:
-                return Ended.key_rejected(f"HTTP {REJECTED_KEY_STATUS}", settings)
+                return Ended.key_rejected(f"HTTP {REJECTED_KEY_STATUS}")
             why = f"HTTP {status}"
         except (OSError, InvalidHandshake, TimeoutError) as exc:
             why = type(exc).__name__
@@ -369,9 +347,7 @@ async def _handle(
         case "action":
             await _send_reply(ws, await session.act((message or {}).get("content")))
         case "done":
-            return _done(message or {}, "id")
-        case "eval_result":
-            return _done(message or {}, "exception_id")
+            return _done(message or {})
         case "error":
             return _error(message or {}, extra)
         case _:
@@ -415,9 +391,8 @@ def _decode(frame: str | bytes) -> dict[str, object] | None:
     return cast("dict[str, object]", message) if isinstance(message, dict) else None
 
 
-def _done(message: dict[str, object], id_field: str) -> Done | Ended:
-    """A `done` (Recovery id in `id`) or an `eval_result` (in `exception_id`)."""
-    recovery_id = message.get(id_field)
+def _done(message: dict[str, object]) -> Done | Ended:
+    recovery_id = message.get("id")
     try:
         content = ContinuationContent.model_validate(message.get("content"))
     except ValidationError:

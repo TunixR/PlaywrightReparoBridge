@@ -26,8 +26,6 @@ async def test_a_moved_button_is_recovered() -> None:
     assert reparo.reports[0].body == {"success": True}
 ```
 
-On the eval endpoint it accepts only `reparo.agent_id` and plays the same script.
-
 ## Script steps
 
 | Step | FakeReparo sends |
