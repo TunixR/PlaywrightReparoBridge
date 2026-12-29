@@ -13,11 +13,7 @@ Variables are echoed back unchanged. The library ships no helper that knows abou
 from __future__ import annotations
 
 from examples.spending_approval.cases import BUDGET_REASON, LIMIT_REASON, Case, Row
-from reparo_playwright_bridge.testing import Act, Continue, Locate, Silence, Step
-
-_PAUSE = Silence(1.0)
-"""After every Recovery action: the page settles (a click may navigate) before the next target
-is located, and a headed run can be followed by eye."""
+from reparo_playwright_bridge.testing import Act, Continue, Locate, Observe, Step
 
 
 def recovery_script(case: Case) -> list[Step]:
@@ -27,12 +23,14 @@ def recovery_script(case: Case) -> list[Step]:
         if index > 0:
             script += _open(row)
         script += _decide(row)
-    script.append(Continue("read_final_budget", []))
+    # As Reparo would, see what the last click did before saying where to continue.
+    script += [Observe(), Continue("read_final_budget", [])]
     return script
 
 
 def _click(selector: str) -> list[Step]:
-    return [Act("click", point=Locate(selector)), _PAUSE]
+    """A click, once the page has settled from the one before (`Act` observes first)."""
+    return [Act("click", point=Locate(selector))]
 
 
 def _open(row: Row) -> list[Step]:

@@ -7,34 +7,35 @@ from typing import Never
 
 from playwright.async_api import Page
 
-_WAITING_ON = (
-    "DomModality is not available yet: it waits on Reparo's DOM observations and selector "
-    "targeting (TunixR/Reparo#217)"
+from reparo_playwright_bridge._modality import RecoveryActionDefinition
+
+_NOT_AVAILABLE = (
+    "DomModality is not available yet: this bridge doesn't have DOM Observations, "
+    "or Recovery actions aimed by selector"
 )
 
 
 class DomModality:
-    """The DOM Modality: DOM observations and selector-targeted Recovery actions.
+    """The DOM Modality: DOM Observations, and Recovery actions aimed by selector.
 
-    Not available yet. It waits on Reparo's DOM observations and selector targeting
-    (TunixR/Reparo#217); until then constructing it raises `NotImplementedError`.
+    Not available yet: constructing it raises `NotImplementedError`.
     """
 
     def __init__(self) -> None:
-        raise NotImplementedError(_WAITING_ON)
+        raise NotImplementedError(_NOT_AVAILABLE)
 
     @property
     def name(self) -> str:
         return "dom"
 
     @property
-    def target_kinds(self) -> frozenset[str]:
-        return frozenset({"selector"})
+    def recovery_actions(self) -> tuple[RecoveryActionDefinition, ...]:
+        return ()
 
-    async def observe(self, page: Page, request: Mapping[str, object]) -> Never:
-        del page, request
-        raise NotImplementedError(_WAITING_ON)
+    async def observe(self, page: Page) -> Never:
+        del page
+        raise NotImplementedError(_NOT_AVAILABLE)
 
-    async def act(self, page: Page, action: Mapping[str, object]) -> Never:
-        del page, action
-        raise NotImplementedError(_WAITING_ON)
+    async def act(self, page: Page, name: str, inputs: Mapping[str, object]) -> Never:
+        del page, name, inputs
+        raise NotImplementedError(_NOT_AVAILABLE)

@@ -3,15 +3,14 @@
 """Recovery actions through the Modalities: `run()` against FakeReparo on real Chromium.
 
 Most tests drive the vision Modality; the protocol loop and the Recovery handler are also
-driven with a scripted fake Modality, to see routing and replies from the outside.
+driven with a scripted fake Modality, to see routing and answers from the outside.
 """
 
 from __future__ import annotations
 
 import asyncio
-import base64
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from urllib.parse import urlsplit
 
 import pytest
@@ -19,8 +18,11 @@ from playwright.async_api import Browser, BrowserContext, Page
 
 from reparo_playwright_bridge import (
     CheckContext,
+    Image,
     Modality,
+    Observation,
     Process,
+    RecoveryActionDefinition,
     ReparoSettings,
     RunResult,
     TaskContext,
@@ -40,7 +42,6 @@ from reparo_playwright_bridge.testing import (
     Step,
 )
 from tests.fixture_server import FixtureServer
-from tests.test_vision import jpeg_size
 
 # The original UI shows Approve directly; the changed UI hides it behind a menu.
 CHANGED_UI = """
@@ -49,6 +50,14 @@ CHANGED_UI = """
   onclick="document.getElementById('status').textContent = 'approved'">Approve</button>
 <p id="status">pending</p>
 """
+
+
+DONE = {"success": True, "action_type": "click", "error": None}
+
+
+def action_replies(reparo: FakeReparo) -> list[object]:
+    """What the robot answered to actions; the frames of its Observations left out."""
+    return [r for r in reparo.replies if isinstance(r, dict) and "success" in r]
 
 
 def settings(reparo: FakeReparo, **overrides: object) -> ReparoSettings:
@@ -100,26 +109,52 @@ async def test_a_changed_ui_is_recovered_by_clicks_and_the_run_completes(
         )
 
     assert result.outcome == "completed", result.reason
-    assert reparo.replies[1] == {"success": True, "action_type": "left_single"}
-    assert reparo.replies[3] == {"success": True, "action_type": "left_single"}
-    screenshots = [reparo.replies[0], reparo.replies[2]]
-    assert all(
-        isinstance(s, bytes) and jpeg_size(s) == (1280, 720) for s in screenshots
-    )
+    assert action_replies(reparo) == [DONE, DONE]
+    assert [(o.text, o.media_type, o.size) for o in reparo.observations] == [
+        (None, "image/jpeg", (1280, 720))
+    ] * 2
 
 
-async def test_by_default_the_payload_offers_vision_only(
+async def test_by_default_the_payload_defines_the_ten_vision_actions(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", CHANGED_UI)
     async with FakeReparo([Fail("no idea")], context=context) as reparo:
-        _ = await run(
+        result = await run(
             approval_process(), context=context, reparo=settings(reparo), case_id=1
         )
 
-    assert reparo.payloads[0]["capabilities"] == {
-        "modalities": ["vision"],
-        "ocr": False,
+    assert result.outcome == "recovery_failed"  # FakeReparo found every one usable
+    definitions = {d["name"]: d for d in reparo.payloads[0]["recovery_actions"]}
+    assert {
+        name: list(d["input_schema"]["properties"]) for name, d in definitions.items()
+    } == {
+        "click": ["point"],
+        "double_click": ["point"],
+        "right_click": ["point"],
+        "hover": ["point"],
+        "type_text": ["content"],
+        "hotkey": ["key"],
+        "key_down": ["key"],
+        "key_up": ["key"],
+        "scroll": ["direction", "point"],
+        "drag": ["start", "end"],
+    }
+    assert definitions["click"] == {
+        "name": "click",
+        "description": "Left-click on a UI element.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "point": {
+                    "type": "object",
+                    "format": "point",
+                    "description": "A point on the UI element.",
+                }
+            },
+            "required": ["point"],
+            "additionalProperties": False,
+        },
     }
 
 
@@ -137,9 +172,7 @@ async def test_the_recovery_follows_a_tab_reparo_opens_and_the_continuation_runs
     _ = site.page("/report", REPORT)
     script: list[Step] = [
         Act("click", point=Locate("#open")),
-        Silence(0.5),  # the new tab opens
-        Act("hover", point=Locate("#report")),  # resolved on the new tab
-        Observe(),  # FakeReparo checks the new tab's screenshot is at the viewport size
+        Act("hover", point=Locate("#report")),  # observed and resolved on the new tab
         Continue("read_status", []),
     ]
 
@@ -151,7 +184,7 @@ async def test_the_recovery_follows_a_tab_reparo_opens_and_the_continuation_runs
     # read_status ran on the tab Reparo left active, so the Completion check is met
     assert result.outcome == "completed", result.reason
     assert [urlsplit(p.url).path for p in context.pages] == ["/page", "/report"]
-    assert reparo.replies[3] == {"success": True, "action_type": "hover"}
+    assert action_replies(reparo)[1] == {**DONE, "action_type": "hover"}
 
 
 async def test_the_viewport_is_kept_at_its_size_while_the_recovery_runs(
@@ -172,18 +205,44 @@ async def test_the_viewport_is_kept_at_its_size_while_the_recovery_runs(
         )
         await resizer
 
-    screenshot = reparo.replies[0]
-    assert isinstance(screenshot, bytes)
-    assert jpeg_size(screenshot) == (1280, 720)
+    assert [o.size for o in reparo.observations] == [(1280, 720)]
     assert context.pages[-1].viewport_size == {"width": 1280, "height": 720}
 
 
-async def test_an_unknown_action_type_gets_a_failure_reply_and_the_recovery_goes_on(
+async def test_an_observation_shows_what_the_last_action_set_off_a_moment_later(
+    context: BrowserContext, site: FixtureServer
+) -> None:
+    """The click changes nothing for 0.6 s, so a page that looks settled at once isn't enough."""
+    _ = site.page(
+        "/page",
+        """<button id="menu" onclick="setTimeout(() => {
+            document.body.style.background = 'black'; }, 600)">More</button>
+        <button id="approve" hidden>Approve</button>""",
+    )
+    script: list[Step] = [
+        Act("click", point=Locate("#menu")),
+        Observe(),
+        Observe(),
+        Fail("no idea"),
+    ]
+
+    async with FakeReparo(script, context=context) as reparo:
+        _ = await run(
+            approval_process(), context=context, reparo=settings(reparo), case_id=1
+        )
+
+    before, after, later = [o.image for o in reparo.observations]
+    assert after != before
+    assert after == later
+
+
+async def test_an_action_the_robot_does_not_define_fails_and_the_recovery_goes_on(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", CHANGED_UI)
     script: list[Step] = [
-        SendRaw(action("teleport", point={"x": 10, "y": 20})),
+        SendRaw(action("left_single", start_box=[10, 20])),  # version 3's click
+        SETTLE,
         Act("click", point=Locate("#menu")),
         Act("click", point=Locate("#approve")),
         Continue("read_status", []),
@@ -195,10 +254,10 @@ async def test_an_unknown_action_type_gets_a_failure_reply_and_the_recovery_goes
         )
 
     assert result.outcome == "completed", result.reason
-    assert reparo.replies[1] == {
+    assert action_replies(reparo)[0] == {
         "success": False,
-        "action_type": "teleport",
-        "error": "Unsupported action_type: teleport",
+        "action_type": "left_single",
+        "error": "this robot defines no Recovery action left_single",
     }
 
 
@@ -206,49 +265,53 @@ async def test_an_unknown_action_type_gets_a_failure_reply_and_the_recovery_goes
 
 
 class ScriptedModality:
-    """A Modality that records what it is asked, on which page, and answers as scripted."""
+    """A Modality that records what it is asked, on which page, and answers as scripted.
+
+    `sees` is its Observation, or what it raises instead. Each of its `actions` takes a `word`.
+    """
 
     def __init__(
         self,
         name: str,
-        target_kinds: Iterable[str] = (),
+        actions: Sequence[str] = (),
         *,
-        observation: bytes | Mapping[str, object] | None = None,
-        act_delay: float = 0.0,
+        sees: Observation | Exception | None = None,
+        seconds: float = 0.0,
         act_raises: Exception | None = None,
     ) -> None:
         self._name: str = name
-        self._target_kinds: frozenset[str] = frozenset(target_kinds)
-        self._observation: bytes | Mapping[str, object] = (
-            {"tree": name} if observation is None else observation
-        )
-        self._act_delay: float = act_delay
+        self._actions: tuple[str, ...] = tuple(actions)
+        self._sees: Observation | Exception = sees or Observation(f"seen by {name}")
+        self._seconds: float = seconds
         self._act_raises: Exception | None = act_raises
         self.calls: list[tuple[str, str, object]] = []
-        """(`observe` or `act`, the page's URL path, the request or action)."""
+        """(`observe` or the action, the page's URL path, the inputs)."""
 
     @property
     def name(self) -> str:
         return self._name
 
     @property
-    def target_kinds(self) -> frozenset[str]:
-        return self._target_kinds
+    def recovery_actions(self) -> list[RecoveryActionDefinition]:
+        schema = {
+            "type": "object",
+            "properties": {"word": {"type": "string"}},
+            "additionalProperties": False,
+        }
+        return [RecoveryActionDefinition(n, f"Do {n}.", schema) for n in self._actions]
 
-    async def observe(
-        self, page: Page, request: Mapping[str, object]
-    ) -> bytes | Mapping[str, object]:
-        self.calls.append(("observe", urlsplit(page.url).path, dict(request)))
-        return self._observation
+    async def observe(self, page: Page) -> Observation:
+        self.calls.append(("observe", urlsplit(page.url).path, None))
+        await asyncio.sleep(self._seconds)
+        if isinstance(self._sees, Exception):
+            raise self._sees
+        return self._sees
 
-    async def act(
-        self, page: Page, action: Mapping[str, object]
-    ) -> Mapping[str, object]:
-        self.calls.append(("act", urlsplit(page.url).path, dict(action)))
-        await asyncio.sleep(self._act_delay)
+    async def act(self, page: Page, name: str, inputs: Mapping[str, object]) -> None:
+        self.calls.append((name, urlsplit(page.url).path, dict(inputs)))
+        await asyncio.sleep(self._seconds)
         if self._act_raises is not None:
             raise self._act_raises
-        return {"success": True, "action_type": action["action_type"], "by": self._name}
 
 
 def action(action_type: str, **inputs: object) -> dict[str, object]:
@@ -280,60 +343,95 @@ async def recover_with(
     return result, reparo
 
 
-async def test_requests_are_routed_by_observation_modality_and_target_kind(
+async def test_the_modalities_make_one_list_and_each_action_goes_to_the_one_that_defines_it(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    # Both are test doubles: the bridge ships no a11y Modality yet. Each answers success and
-    # tags its reply with its name, so the replies show which Modality served each request.
-    vision = ScriptedModality("vision", frozenset({"coordinates"}), observation=b"jpeg")
-    a11y = ScriptedModality("a11y", frozenset({"a11y_selector"}))
+    # Both are test doubles: the bridge ships no a11y Modality yet.
+    a11y = ScriptedModality("a11y", ["press", "expand"])
+    keys = ScriptedModality("keys", ["tap"])
     script: list[Step] = [
-        SendRaw({"type": "observe", "modality": "a11y"}),
-        SendRaw({"type": "screenshot", "content": ""}),
-        SendRaw(action("left_single", target={"by": "a11y_selector", "selector": "x"})),
-        SendRaw(action("left_single", start_box=[10, 20])),
-        SendRaw(action("type", content="hi")),  # no target: the most preferred Modality
-        SETTLE,
+        Act("tap", word="one"),
+        Act("press", word="two"),
         Continue("read_status", []),
     ]
 
-    _, reparo = await recover_with(context, site, script, (a11y, vision))
+    _, reparo = await recover_with(context, site, script, (a11y, keys))
 
-    assert reparo.replies == [
-        {"tree": "a11y"},
-        b"jpeg",
-        {"success": True, "action_type": "left_single", "by": "a11y"},
-        {"success": True, "action_type": "left_single", "by": "vision"},
-        {"success": True, "action_type": "type", "by": "a11y"},
+    names = [d["name"] for d in reparo.payloads[0]["recovery_actions"]]
+    assert names == ["press", "expand", "tap"]
+    assert [c for c in keys.calls if c[0] != "observe"] == [
+        ("tap", "/page", {"word": "one"})
     ]
-    assert [c[0] for c in a11y.calls] == ["observe", "act", "act"]
-    assert [c[0] for c in vision.calls] == ["observe", "act"]
+    assert [c for c in a11y.calls if c[0] != "observe"] == [
+        ("press", "/page", {"word": "two"})
+    ]
+    assert [r["action_type"] for r in action_replies(reparo)] == ["tap", "press"]  # pyright: ignore[reportIndexIssue]
 
 
-async def test_the_payload_carries_the_loaded_modalities_in_preference_order(
+async def test_an_observation_holds_every_modalitys_text_and_the_first_image(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    modalities = (ScriptedModality("a11y"), ScriptedModality("vision"))
+    page = await context.new_page()
+    first, second = [await page.screenshot(type="png") for _ in range(2)]
+    await page.close()
+    second += b"another"
+    modalities = (
+        ScriptedModality("a11y", ["press"]),
+        ScriptedModality("one", sees=Observation("one", Image("image/png", first))),
+        ScriptedModality("two", sees=Observation(image=Image("image/png", second))),
+    )
 
-    _, reparo = await recover_with(context, site, [Fail("no idea")], modalities)
+    _, reparo = await recover_with(
+        context, site, [Observe(), Continue("read_status", [])], modalities
+    )
 
-    assert reparo.payloads[0]["capabilities"] == {
-        "modalities": ["a11y", "vision"],
-        "ocr": False,
-    }
+    [seen] = reparo.observations
+    assert seen.text == "seen by a11y\n\none"
+    assert (seen.media_type, seen.image) == ("image/png", first)
+
+
+async def test_a_modality_that_cannot_see_the_page_says_why_in_the_text(
+    context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    broken = ScriptedModality("broken", ["press"], sees=RuntimeError("boom"))
+    script: list[Step] = [Observe(), Continue("read_status", [])]
+
+    with caplog.at_level(logging.WARNING, logger="reparo_playwright_bridge.recovery"):
+        _, reparo = await recover_with(
+            context, site, script, (broken, ScriptedModality("a11y"))
+        )
+
+    [seen] = reparo.observations
+    assert seen.text == "The broken Observation failed: boom\n\nseen by a11y"
+    assert seen.image is None
+    assert "the broken Observation failed (RuntimeError)" in caplog.text
+
+
+async def test_an_observation_is_answered_before_reparo_gives_up_on_it(
+    context: BrowserContext, site: FixtureServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("reparo_playwright_bridge._recovery.OBSERVE_BUDGET", 1.5)
+    stuck = ScriptedModality("stuck", ["press"], seconds=30)
+
+    _, reparo = await recover_with(
+        context, site, [Observe(), Continue("read_status", [])], (stuck,)
+    )
+
+    [seen] = reparo.observations
+    assert seen.text == "The stuck Observation failed: TimeoutError"
+    assert seen.seconds < 3
 
 
 async def test_requests_the_bridge_cannot_serve_get_failure_replies_and_a_warning(
     context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
 ) -> None:
-    a11y = ScriptedModality("a11y", frozenset({"a11y_selector"}))
+    a11y = ScriptedModality("a11y", ["press"])
     script: list[Step] = [
-        SendRaw(action("left_single", start_box=[10, 20])),
-        SendRaw(action("left_single", target={"by": "text", "text": "Approve"})),
-        SendRaw({"type": "observe", "modality": "dom"}),
+        SendRaw(action("teleport")),
+        SendRaw({"type": "action", "content": {"action_type": "press"}}),
+        SendRaw({"type": "action", "content": "click it"}),
         SendRaw({"type": "telepathy"}),
         SendRaw("not json"),
-        SendRaw({"type": "action", "content": "click it"}),
         SETTLE,
         Continue("read_status", []),
     ]
@@ -344,18 +442,21 @@ async def test_requests_the_bridge_cannot_serve_get_failure_replies_and_a_warnin
     assert reparo.replies == [
         {
             "success": False,
-            "action_type": "left_single",
-            "error": "coordinates targeting not supported by this robot",
+            "action_type": "teleport",
+            "error": "this robot defines no Recovery action teleport",
         },
         {
             "success": False,
-            "action_type": "left_single",
-            "error": "text targeting not supported by this robot",
+            "action_type": "press",
+            "error": "action_inputs must be an object",
         },
-        {"success": False, "error": "modality dom not supported"},
+        {
+            "success": False,
+            "action_type": "unknown",
+            "error": "an action's content must be an object",
+        },
         {"success": False, "error": "unsupported message type telepathy"},
         {"success": False, "error": "unsupported message type <unparseable>"},
-        {"success": False, "action_type": "unknown", "error": "Invalid action content"},
     ]
     assert a11y.calls == []
     warnings = [
@@ -364,99 +465,49 @@ async def test_requests_the_bridge_cannot_serve_get_failure_replies_and_a_warnin
         if r.name == "reparo_playwright_bridge.recovery"
         and r.levelno == logging.WARNING
     ]
-    assert len(warnings) == 6
+    assert len(warnings) == 5
     assert "unsupported message type telepathy" in warnings[3]
-
-
-async def test_a_screenshot_with_no_vision_loaded_is_a_blank_jpeg_at_the_viewport_size(
-    context: BrowserContext, site: FixtureServer
-) -> None:
-    script: list[Step] = [Observe(), Continue("read_status", [])]
-
-    _, reparo = await recover_with(context, site, script, (ScriptedModality("a11y"),))
-
-    blank = reparo.replies[0]
-    assert isinstance(blank, bytes)
-    page = context.pages[-1]
-    data_url = "data:image/jpeg;base64," + base64.b64encode(blank).decode()
-    decoded = await page.evaluate(
-        """url => new Promise((done, failed) => {
-            const img = new Image();
-            img.onload = () => done([img.naturalWidth, img.naturalHeight]);
-            img.onerror = () => failed(new Error('not a decodable JPEG'));
-            img.src = url;
-        })""",
-        data_url,
-    )
-    assert decoded == [1280, 720]
 
 
 async def test_a_modality_that_raises_gets_a_failure_reply(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    crashing = ScriptedModality(
-        "a11y", frozenset({"a11y_selector"}), act_raises=RuntimeError("boom")
-    )
-    script: list[Step] = [
-        SendRaw(action("left_single", target={"by": "a11y_selector"})),
-        SETTLE,
-        Continue("read_status", []),
-    ]
+    crashing = ScriptedModality("a11y", ["press"], act_raises=RuntimeError("boom"))
+    script: list[Step] = [Act("press"), Continue("read_status", [])]
 
     _, reparo = await recover_with(context, site, script, (crashing,))
 
-    assert reparo.replies == [
-        {"success": False, "action_type": "left_single", "error": "boom"}
+    assert action_replies(reparo) == [
+        {"success": False, "action_type": "press", "error": "boom"}
     ]
 
 
-async def test_each_reply_is_the_next_frame_and_pings_get_none(
+async def test_requests_are_answered_in_order_and_pings_while_an_action_is_performed(
     context: BrowserContext, site: FixtureServer
 ) -> None:
-    slow = ScriptedModality("vision", frozenset({"coordinates"}), act_delay=0.2)
+    _ = site.page("/page", CHANGED_UI)
+    slow = ScriptedModality("a11y", ["press", "tap"], seconds=0.8)
     script: list[Step] = [
-        SendRaw(action("hover", start_box=[1, 1])),
-        SendRaw({"type": "ping"}),
-        SendRaw(action("left_double", start_box=[2, 2])),
-        SendRaw({"type": "ping"}),
-        SendRaw({"type": "observe", "modality": "vision"}),
-        Silence(1.0),
+        SendRaw(action("press")),
+        SendRaw(action("tap")),
+        Silence(2.0),
         Continue("read_status", []),
     ]
 
-    _, reparo = await recover_with(context, site, script, (slow,))
-
-    assert reparo.replies == [
-        {"success": True, "action_type": "hover", "by": "vision"},
-        {"success": True, "action_type": "left_double", "by": "vision"},
-        {"tree": "vision"},
-    ]
-
-
-async def test_a_modality_is_given_the_tab_reparo_opened(
-    context: BrowserContext, site: FixtureServer
-) -> None:
-    _ = site.page("/page", TABS)
-    _ = site.page("/report", REPORT)
-    a11y = ScriptedModality("a11y")
-    script: list[Step] = [
-        Act("click", point=Locate("#open")),
-        Silence(0.5),  # the new tab opens
-        SendRaw({"type": "observe", "modality": "a11y"}),
-        SETTLE,
-        Continue("read_status", []),
-    ]
-
-    async with FakeReparo(script, context=context) as reparo:
+    # FakeReparo fails the test if a Ping waits 0.3 s for its Pong
+    async with FakeReparo(script, ping_interval=0.05, pong_timeout=0.3) as reparo:
         _ = await run(
             approval_process(),
             context=context,
             reparo=settings(reparo),
             case_id=1,
-            modalities=(VisionModality(), a11y),
+            modalities=(slow,),
         )
 
-    assert a11y.calls == [("observe", "/report", {"modality": "a11y"})]
+    assert reparo.replies == [
+        {**DONE, "action_type": "press"},
+        {**DONE, "action_type": "tap"},
+    ]
 
 
 # --------------------------------------------------------------------------- run-start checks
@@ -465,13 +516,14 @@ async def test_a_modality_is_given_the_tab_reparo_opened(
 @pytest.mark.parametrize(
     ("modalities", "in_reason"),
     [
-        ((), "no usable Modality"),
+        ((), "no loaded Modality defines a Recovery action (loaded: none)"),
+        ((ScriptedModality("a11y"),), "a Recovery action (loaded: a11y)"),
         (
-            (ScriptedModality("vision"), ScriptedModality("vision")),
-            "duplicate Modality names: vision",
+            (ScriptedModality("a11y", ["click"]), VisionModality()),
+            "two Recovery actions are named click",
         ),
     ],
-    ids=["none", "duplicate names"],
+    ids=["none", "no actions", "one action name twice"],
 )
 async def test_unusable_modalities_end_the_run_local_before_any_event(
     context: BrowserContext,
@@ -533,7 +585,7 @@ async def test_without_vision_a_context_without_a_fixed_viewport_is_fine(
                 context=context,
                 reparo=settings(reparo),
                 case_id=1,
-                modalities=(ScriptedModality("a11y"),),
+                modalities=(ScriptedModality("a11y", ["press"]),),
             )
     finally:
         await context.close()
@@ -557,7 +609,7 @@ async def test_a_locate_that_matches_nothing_fails_loudly(
             )
 
 
-async def test_fake_reparo_checks_screenshot_replies_against_the_viewport(
+async def test_fake_reparo_checks_an_observations_image_against_the_viewport(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     page = await context.new_page()
@@ -565,7 +617,8 @@ async def test_fake_reparo_checks_screenshot_replies_against_the_viewport(
         type="jpeg", clip={"x": 0, "y": 0, "width": 100, "height": 50}
     )
     await page.close()
-    liar = ScriptedModality("vision", frozenset({"coordinates"}), observation=small)
+    sees = Observation(image=Image("image/jpeg", small))
+    liar = ScriptedModality("vision", ["press"], sees=sees)
 
     with pytest.raises(FakeReparoError, match="100x50, not the expected 1280x720"):
         _ = await recover_with(

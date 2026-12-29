@@ -16,7 +16,14 @@ import pytest
 from playwright.async_api import BrowserContext
 
 from reparo_playwright_bridge import ReparoSettings, TaskContext, run
-from reparo_playwright_bridge.testing import Close, Fail, FakeReparo, SendRaw, Silence
+from reparo_playwright_bridge.testing import (
+    Close,
+    Fail,
+    FakeReparo,
+    Freeze,
+    SendRaw,
+    Silence,
+)
 from tests.fixture_server import FixtureServer
 from tests.test_recovery import PAGE, approval_process, settings
 
@@ -36,13 +43,38 @@ def warnings_from(caplog: pytest.LogCaptureFixture, logger: str) -> list[str]:
     ]
 
 
-async def test_silence_ends_the_recovery_as_a_timeout_and_aborts(
+async def test_a_reparo_that_goes_silent_ends_the_recovery_as_a_timeout(
     context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     _ = site.page("/page", PAGE)
     caplog.set_level(logging.DEBUG, logger="reparo_playwright_bridge")
 
-    async with FakeReparo([Silence(10)]) as reparo:
+    async with FakeReparo([Freeze(20)]) as reparo:
+        started = time.monotonic()
+        result = await run(
+            approval_process(click_disabled),
+            context=context,
+            reparo=settings(reparo, silence_timeout=SHORT),
+            case_id=1,
+        )
+        elapsed = time.monotonic() - started
+
+    assert elapsed < 8
+    assert result.outcome == "recovery_unavailable"
+    assert result.failure is not None
+    assert result.failure.type == "timeout"
+    assert result.failure.task_id == "click_approve"
+    assert str(result).startswith("recovery_unavailable/timeout at click_approve")
+    assert result.reason == "Reparo was silent for 0.5 s"
+    assert any("silent" in w for w in warnings_from(caplog, "recovery"))
+
+
+async def test_a_reparo_that_thinks_for_longer_than_the_silence_timeout_is_not_silent(
+    context: BrowserContext, site: FixtureServer
+) -> None:
+    _ = site.page("/page", PAGE)
+
+    async with FakeReparo([Silence(1.5), Fail("no")]) as reparo:
         result = await run(
             approval_process(click_disabled),
             context=context,
@@ -50,22 +82,10 @@ async def test_silence_ends_the_recovery_as_a_timeout_and_aborts(
             case_id=1,
         )
 
-    assert result.outcome == "recovery_unavailable"
-    assert result.failure is not None
-    assert result.failure.type == "timeout"
-    assert result.failure.task_id == "click_approve"
-    assert str(result).startswith("recovery_unavailable/timeout at click_approve")
-    assert len(reparo.aborts) == 1
-    abort = reparo.aborts[0]
-    assert set(abort) == {"type", "error_code", "error_description"}
-    assert abort["error_code"] == "RecoverySilenceTimeout"
-    assert abort["error_description"]
-    warnings = warnings_from(caplog, "recovery")
-    assert any("silent" in w for w in warnings)
-    assert any(w.startswith("abort sent") for w in warnings)
+    assert result.outcome == "recovery_failed"
 
 
-async def test_the_deadline_ends_the_recovery_even_while_reparo_pings(
+async def test_the_deadline_ends_the_recovery_while_reparo_still_answers_and_aborts(
     context: BrowserContext, site: FixtureServer, caplog: pytest.LogCaptureFixture
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -84,8 +104,13 @@ async def test_the_deadline_ends_the_recovery_even_while_reparo_pings(
     assert result.outcome == "recovery_unavailable"
     assert result.failure is not None
     assert result.failure.type == "timeout"
-    assert [a["error_code"] for a in reparo.aborts] == ["RecoveryDeadlineExceeded"]
-    assert any("deadline" in w for w in warnings_from(caplog, "recovery"))
+    [abort] = reparo.aborts
+    assert set(abort) == {"type", "error_code", "error_description"}
+    assert abort["error_code"] == "RecoveryDeadlineExceeded"
+    assert abort["error_description"] == "the Recovery deadline of 1 s passed"
+    warnings = warnings_from(caplog, "recovery")
+    assert any("deadline" in w for w in warnings)
+    assert any(w.startswith("abort sent") for w in warnings)
 
 
 async def test_a_drop_before_done_is_unavailable_and_never_reconnects(
@@ -382,7 +407,7 @@ async def test_a_tab_opened_during_the_recovery_is_followed(
         result = await run(
             approval_process(click_disabled),
             context=context,
-            reparo=settings(reparo, silence_timeout=timedelta(seconds=1.5)),
+            reparo=settings(reparo, recovery_deadline=timedelta(seconds=1.5)),
             case_id=1,
         )
         await switcher

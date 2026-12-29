@@ -5,7 +5,12 @@ from reparo_playwright_bridge import (
 )
 from reparo_playwright_bridge._context import CheckContext, TaskContext
 from reparo_playwright_bridge._dom import DomModality
-from reparo_playwright_bridge._modality import Modality
+from reparo_playwright_bridge._modality import (
+    Image,
+    Modality,
+    Observation,
+    RecoveryActionDefinition,
+)
 from reparo_playwright_bridge._process import Process
 from reparo_playwright_bridge._result import Failure, RunResult
 from reparo_playwright_bridge._run import run
@@ -16,8 +21,11 @@ __all__ = [
     "CheckContext",
     "DomModality",
     "Failure",
+    "Image",
     "Modality",
+    "Observation",
     "Process",
+    "RecoveryActionDefinition",
     "ReparoSettings",
     "RunResult",
     "TaskContext",

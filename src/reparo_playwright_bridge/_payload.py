@@ -3,17 +3,19 @@
 from __future__ import annotations
 
 import platform
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 
 from reparo_playwright_bridge._context import Variables
 from reparo_playwright_bridge._definition import ProcessDefinition, TaskNode
 from reparo_playwright_bridge._logged_calls import Attempt, LoggedCall
+from reparo_playwright_bridge._modality import RecoveryActionDefinition
 from reparo_playwright_bridge._model_export import render
 from reparo_playwright_bridge._settings import ReparoSettings
 
 type JsonObject = dict[str, object]
 
-CONTRACT_VERSION = 3
+CONTRACT_VERSION = 4
 """The Contract version of the robot contract this Bridge speaks; Reparo refuses any other."""
 PLATFORM = "playwright"
 MASK = "***"
@@ -113,9 +115,9 @@ def build_payload(
     ui_log: list[Event],
     errored: ErroredActivity,
     variables: Variables,
-    capabilities: JsonObject,
+    recovery_actions: Sequence[RecoveryActionDefinition],
 ) -> Payload:
-    """The Recovery payload, in contract version 3 of Reparo's robot contract."""
+    """The Recovery payload, in contract version 4 of Reparo's robot contract."""
     entries: list[JsonObject] = [
         {
             **_common(case_id, event.event_id, event.task, event.passes),
@@ -148,7 +150,7 @@ def build_payload(
         "ui_log": entries,
         "errored_act": errored_act,
         "model": model,
-        "capabilities": capabilities,
+        "recovery_actions": [asdict(d) for d in recovery_actions],
         "recovery_task": errored.task.activity.recovery_task,
     }
     return Payload(body, len(entries), len(variables), len(model.encode()))
