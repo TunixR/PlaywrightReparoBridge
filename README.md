@@ -210,7 +210,8 @@ The bridge needs a Reparo that speaks version 4: any other refuses the payload.
 them at pixels of the last screenshot.
 
 Before each screenshot the bridge waits 1 s, so the last action can take effect. It then captures the
-page every 250 ms and answers once two captures in a row match, 5 s after the request at the latest.
+page every 250 ms and answers once two captures in a row match. A page that never settles is shown as
+it is, within 5 s of the request.
 If a screenshot fails, Reparo gets the reason as text.
 
 A Modality of your own is a class with a `name`, its `recovery_actions`, `observe(page)` and
@@ -219,7 +220,8 @@ A Modality of your own is a class with a `name`, its `recovery_actions`, `observ
 
 - their actions make one list, and Reparo's requests are matched to it by name, so **action names must
   be unique**: a run with the same name twice ends `local` before touching the page;
-- an Observation holds every Modality's text and one image, from the first Modality that has one.
+- an Observation holds every Modality's text and one image, from the first Modality that has one, and
+  Reparo aims every action at that image.
 
 `DomModality` stands for a future DOM-based Modality; constructing it raises `NotImplementedError`.
 
@@ -308,10 +310,11 @@ async def test_a_moved_approve_button_is_recovered(context) -> None:
 ```
 
 `Act` names one of the bridge's Recovery actions and gives its inputs. `Locate` needs `context=`;
-nothing else in `run()` changes for the fake. The other script steps and what `reparo` records are in the [`fake-reparo` README](packages/fake-reparo/README.md): FakeReparo
-is a package of its own, in [`packages/fake-reparo`](packages/fake-reparo), that any Bridge can test
-against without Playwright. `reparo_playwright_bridge.testing` re-exports it and adds `Locate` and
-the viewport size check.
+nothing else in `run()` changes for the fake. The other script steps and what `reparo` records are
+in the [`fake-reparo` README](packages/fake-reparo/README.md): FakeReparo is a package of its own,
+in [`packages/fake-reparo`](packages/fake-reparo), that any Bridge can test against without
+Playwright. `reparo_playwright_bridge.testing` re-exports it and adds `Locate` and the viewport size
+check.
 
 ## The spending-approval example
 

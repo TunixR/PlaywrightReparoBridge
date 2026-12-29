@@ -83,10 +83,12 @@ class RecoverySession:
             None if page is None else page.viewport_size
         )
 
-    async def _active_page(self) -> Page | None:
+    async def _active_page(self) -> Page:
         page = latest_open_page(self._context)
+        if page is None:
+            raise RuntimeError("no page is open")
         viewport = self._viewport
-        if page is not None and viewport is not None and page.viewport_size != viewport:
+        if viewport is not None and page.viewport_size != viewport:
             await page.set_viewport_size(viewport)
         return page
 
@@ -117,8 +119,6 @@ class RecoverySession:
         try:
             async with asyncio.timeout_at(answer_by):
                 page = await self._active_page()
-                if page is None:
-                    raise RuntimeError("no page is open")
                 observation = await modality.observe(page)
         except Exception as exc:  # noqa: BLE001  # the failure becomes the answer
             recovery_log.warning(
@@ -156,8 +156,6 @@ class RecoverySession:
         error = None
         try:
             page = await self._active_page()
-            if page is None:
-                raise RuntimeError("no page is open")
             await modality.act(page, action_type, cast("Mapping[str, object]", inputs))
         except Exception as exc:  # noqa: BLE001  # the failure becomes the reply
             error = str(exc) or type(exc).__name__

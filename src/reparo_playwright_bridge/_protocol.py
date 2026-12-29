@@ -322,21 +322,21 @@ async def _serve(
 async def _handle(
     ws: ClientConnection,
     session: RecoverySession,
-    message: dict[str, object] | None,
+    message: dict[str, object],
     extra: Mapping[str, object],
 ) -> Done | Ended | None:
     """Answer one message from Reparo; a `Done` or `Ended` when it ends the Recovery."""
-    kind = message.get("type") if message is not None else None
+    kind = message.get("type")
     match kind:
         case "observe":
             await _send_observation(ws, await session.observe())
         case "action":
-            reply = await session.act((message or {}).get("content"))
+            reply = await session.act(message.get("content"))
             await ws.send(json.dumps(reply))
         case "done":
-            return _done(message or {})
+            return _done(message)
         case "error":
-            return _error(message or {}, extra)
+            return _error(message, extra)
         case _:
             shown = kind if isinstance(kind, str) else "<unparseable>"
             recovery_log.warning(
@@ -373,14 +373,15 @@ async def _abort(
     recovery_log.warning("abort sent: %s", code, extra=dict(extra))
 
 
-def _decode(frame: str | bytes) -> dict[str, object] | None:
+def _decode(frame: str | bytes) -> dict[str, object]:
+    """A message's fields; none for a frame that isn't a JSON object."""
     if not isinstance(frame, str):
-        return None
+        return {}
     try:
         message = cast(object, json.loads(frame))
     except json.JSONDecodeError:
-        return None
-    return cast("dict[str, object]", message) if isinstance(message, dict) else None
+        return {}
+    return cast("dict[str, object]", message) if isinstance(message, dict) else {}
 
 
 def _done(message: dict[str, object]) -> Done | Ended:

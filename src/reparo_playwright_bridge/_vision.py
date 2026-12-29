@@ -20,7 +20,7 @@ DEFAULT_DRAG_STEPS = 20
 DEFAULT_SCREENSHOT_BUDGET = timedelta(seconds=15)
 CAPTURE_INTERVAL = 0.25
 """Seconds between two captures while the page settles."""
-SETTLE_BUDGET = 4.0
+SETTLE_BUDGET = 3.5
 """Seconds the page has to settle; one that never does (an animation) is shown as it is then."""
 
 
@@ -47,8 +47,7 @@ def _action(
 
 _ELEMENT = _point_at("A point on the UI element.")
 
-# The descriptions are the ones Reparo's agents were tuned with before contract version 4, but for
-# what they said of coordinates.
+# Reparo's agents were tuned with these descriptions: a new wording can change how they act.
 RECOVERY_ACTIONS = (
     _action("click", "Left-click on a UI element.", point=_ELEMENT),
     _action("double_click", "Double left-click on a UI element.", point=_ELEMENT),
@@ -141,7 +140,7 @@ class VisionModality:
         loop = asyncio.get_running_loop()
         settle_by = loop.time() + SETTLE_BUDGET
         shot, previous = await self._capture(page), None
-        while shot != previous and loop.time() < settle_by:
+        while shot != previous and loop.time() + CAPTURE_INTERVAL < settle_by:
             await asyncio.sleep(CAPTURE_INTERVAL)
             shot, previous = await self._capture(page), shot
         return Observation(image=Image("image/jpeg", shot))

@@ -45,7 +45,10 @@ class Observation:
 
 
 class Modality(Protocol):
-    """A way the bridge lets Reparo see the browser and act on it during a Recovery."""
+    """A way the bridge lets Reparo see the browser and act on it during a Recovery.
+
+    With several, Reparo is shown only the first one's image, and every Point is a pixel of it.
+    """
 
     @property
     def name(self) -> str: ...

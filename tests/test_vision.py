@@ -4,7 +4,6 @@ Actions are fed as Reparo sends them (a name, plus the inputs its definition ask
 checked on the fixture page's DOM state.
 """
 
-import asyncio
 from collections.abc import AsyncIterator
 from datetime import timedelta
 
@@ -95,23 +94,6 @@ async def test_observe_waits_until_the_page_stops_changing(page: Page) -> None:
 
     assert await page.evaluate("document.body.style.background") == "black"
     assert shot == await shot_of(page)
-
-
-async def test_a_page_that_never_settles_is_shown_as_it_is_within_5_seconds(
-    page: Page,
-) -> None:
-    await page.evaluate(
-        """() => setInterval(() => {
-            document.body.style.background = `hsl(${performance.now() % 360}, 90%, 50%)`;
-        }, 10)"""
-    )
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-
-    shot = await shot_of(page)
-
-    assert jpeg_size(shot) == (1280, 720)
-    assert 3.5 < loop.time() - started < 5
 
 
 # --------------------------------------------------------------------------- Actions

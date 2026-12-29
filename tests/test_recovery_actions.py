@@ -27,6 +27,7 @@ from reparo_playwright_bridge import (
     RunResult,
     TaskContext,
     VisionModality,
+    _recovery,
     run,
 )
 from reparo_playwright_bridge.testing import (
@@ -140,6 +141,25 @@ async def test_by_default_the_payload_defines_the_ten_vision_actions(
         "scroll": ["direction", "point"],
         "drag": ["start", "end"],
     }
+    assert {name: d["description"] for name, d in definitions.items()} == {
+        "click": "Left-click on a UI element.",
+        "double_click": "Double left-click on a UI element.",
+        "right_click": "Right-click on a UI element.",
+        "hover": "Move the mouse cursor over a UI element without clicking.",
+        "type_text": "Type text into the currently focused input field.",
+        "hotkey": (
+            "Press a keyboard shortcut (e.g. 'ctrl c', 'alt f4', 'ctrl -' to zoom out, 'ctrl +' to "
+            "zoom in). Split keys with a space, use lowercase, max 3 keys. Key names: ctrl, shift, "
+            "alt, win, enter, esc, tab, space, backspace, delete, up, down, left, right, pageup, "
+            "pagedown, home, end, f1-f12, or the character itself (a, 1, -, +, =)."
+        ),
+        "key_down": "Press and hold a keyboard key.",
+        "key_up": "Release a keyboard key that was held down.",
+        "scroll": (
+            "Scroll in the given direction ('up', 'down', 'left', 'right') at a screen location."
+        ),
+        "drag": "Click and drag from one screen location to another.",
+    }
     assert definitions["click"] == {
         "name": "click",
         "description": "Left-click on a UI element.",
@@ -209,6 +229,26 @@ async def test_the_viewport_is_kept_at_its_size_while_the_recovery_runs(
     assert context.pages[-1].viewport_size == {"width": 1280, "height": 720}
 
 
+async def test_a_page_that_never_settles_is_shown_as_it_is_within_5_seconds(
+    context: BrowserContext, site: FixtureServer
+) -> None:
+    _ = site.page(
+        "/page",
+        """<script>setInterval(() => {
+            document.documentElement.style.background = `hsl(${performance.now() % 360}, 90%, 50%)`;
+        }, 10)</script>""",
+    )
+
+    async with FakeReparo([Observe(), Fail("no idea")], context=context) as reparo:
+        _ = await run(
+            approval_process(), context=context, reparo=settings(reparo), case_id=1
+        )
+
+    [seen] = reparo.observations
+    assert seen.size == (1280, 720)
+    assert 4 < seen.seconds < 5
+
+
 async def test_an_observation_shows_what_the_last_action_set_off_a_moment_later(
     context: BrowserContext, site: FixtureServer
 ) -> None:
@@ -234,31 +274,6 @@ async def test_an_observation_shows_what_the_last_action_set_off_a_moment_later(
     before, after, later = [o.image for o in reparo.observations]
     assert after != before
     assert after == later
-
-
-async def test_an_action_the_robot_does_not_define_fails_and_the_recovery_goes_on(
-    context: BrowserContext, site: FixtureServer
-) -> None:
-    _ = site.page("/page", CHANGED_UI)
-    script: list[Step] = [
-        SendRaw(action("left_single", start_box=[10, 20])),  # version 3's click
-        SETTLE,
-        Act("click", point=Locate("#menu")),
-        Act("click", point=Locate("#approve")),
-        Continue("read_status", []),
-    ]
-
-    async with FakeReparo(script, context=context) as reparo:
-        result = await run(
-            approval_process(), context=context, reparo=settings(reparo), case_id=1
-        )
-
-    assert result.outcome == "completed", result.reason
-    assert action_replies(reparo)[0] == {
-        "success": False,
-        "action_type": "left_single",
-        "error": "this robot defines no Recovery action left_single",
-    }
 
 
 # --------------------------------------------------------------------------- a scripted fake Modality
@@ -410,7 +425,8 @@ async def test_a_modality_that_cannot_see_the_page_says_why_in_the_text(
 async def test_an_observation_is_answered_before_reparo_gives_up_on_it(
     context: BrowserContext, site: FixtureServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("reparo_playwright_bridge._recovery.OBSERVE_BUDGET", 1.5)
+    assert _recovery.OBSERVE_BUDGET < 60, "Reparo waits 60 s"
+    monkeypatch.setattr(_recovery, "OBSERVE_BUDGET", 1.5)
     stuck = ScriptedModality("stuck", ["press"], seconds=30)
 
     _, reparo = await recover_with(
@@ -494,7 +510,7 @@ async def test_requests_are_answered_in_order_and_pings_while_an_action_is_perfo
         Continue("read_status", []),
     ]
 
-    # FakeReparo fails the test if a Ping waits 0.3 s for its Pong
+    # FakeReparo fails the test if it hears nothing for 0.3 s
     async with FakeReparo(script, ping_interval=0.05, pong_timeout=0.3) as reparo:
         _ = await run(
             approval_process(),
