@@ -34,7 +34,7 @@ async def test_a_moved_button_is_recovered() -> None:
 | `Act(action_type, **inputs)` | An `observe`, then one of the robot's own Recovery actions, with inputs named as its definition names them. A Point is `{"x": 640, "y": 360}` or a `DeferredPoint` |
 | `Continue(task_id, loop_iteration, variables=None, process_finished=False)` | Reparo's answer: continue at that Task and loop pass (`continue_from_task_id`). `variables=None` echoes the payload's Variables |
 | `Fail(reason)` | A failed Recovery |
-| `SendError(code)` / `SendRaw(frame)` | An `error` frame / any frame as-is, unchecked |
+| `SendError(code)` / `SendRaw(frame)` | An `error` frame / any frame as-is, unchecked. The next step doesn't wait for the robot's answer: add a `Silence` |
 | `Silence(seconds)` | No message for a while; the Pings go on |
 | `Freeze(seconds)` | Nothing at all for a while: no Pings, and no Pongs to the robot's own |
 | `Close()` | Closes the socket |
