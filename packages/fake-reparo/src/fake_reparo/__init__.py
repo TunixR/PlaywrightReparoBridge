@@ -1,11 +1,13 @@
 """A stand-in for Reparo that plays hand-written Recovery scripts on localhost, for any Bridge."""
 
+from fake_reparo._images import Size
+from fake_reparo._observation import Observation
 from fake_reparo._server import (
     PING_INTERVAL,
+    PONG_TIMEOUT,
     FakeReparo,
     FakeReparoError,
     Report,
-    Size,
 )
 from fake_reparo._steps import (
     Act,
@@ -13,6 +15,7 @@ from fake_reparo._steps import (
     Continue,
     DeferredPoint,
     Fail,
+    Freeze,
     Observe,
     SendError,
     SendRaw,
@@ -22,6 +25,7 @@ from fake_reparo._steps import (
 
 __all__ = [
     "PING_INTERVAL",
+    "PONG_TIMEOUT",
     "Act",
     "Close",
     "Continue",
@@ -29,6 +33,8 @@ __all__ = [
     "Fail",
     "FakeReparo",
     "FakeReparoError",
+    "Freeze",
+    "Observation",
     "Observe",
     "Report",
     "SendError",

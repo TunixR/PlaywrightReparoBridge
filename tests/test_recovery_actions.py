@@ -89,8 +89,8 @@ async def test_a_changed_ui_is_recovered_by_clicks_and_the_run_completes(
 ) -> None:
     _ = site.page("/page", CHANGED_UI)
     script: list[Step] = [
-        Act("left_single", Locate("#menu")),
-        Act("left_single", Locate("#approve")),
+        Act("click", point=Locate("#menu")),
+        Act("click", point=Locate("#approve")),
         Continue("read_status", []),
     ]
 
@@ -136,9 +136,9 @@ async def test_the_recovery_follows_a_tab_reparo_opens_and_the_continuation_runs
     _ = site.page("/page", TABS)
     _ = site.page("/report", REPORT)
     script: list[Step] = [
-        Act("left_single", Locate("#open")),
+        Act("click", point=Locate("#open")),
         Silence(0.5),  # the new tab opens
-        Act("hover", Locate("#report")),  # resolved on the new tab
+        Act("hover", point=Locate("#report")),  # resolved on the new tab
         Observe(),  # FakeReparo checks the new tab's screenshot is at the viewport size
         Continue("read_status", []),
     ]
@@ -183,9 +183,9 @@ async def test_an_unknown_action_type_gets_a_failure_reply_and_the_recovery_goes
 ) -> None:
     _ = site.page("/page", CHANGED_UI)
     script: list[Step] = [
-        Act("teleport", [10, 20]),
-        Act("left_single", Locate("#menu")),
-        Act("left_single", Locate("#approve")),
+        SendRaw(action("teleport", point={"x": 10, "y": 20})),
+        Act("click", point=Locate("#menu")),
+        Act("click", point=Locate("#approve")),
         Continue("read_status", []),
     ]
 
@@ -440,7 +440,7 @@ async def test_a_modality_is_given_the_tab_reparo_opened(
     _ = site.page("/report", REPORT)
     a11y = ScriptedModality("a11y")
     script: list[Step] = [
-        Act("left_single", Locate("#open")),
+        Act("click", point=Locate("#open")),
         Silence(0.5),  # the new tab opens
         SendRaw({"type": "observe", "modality": "a11y"}),
         SETTLE,
@@ -548,7 +548,7 @@ async def test_a_locate_that_matches_nothing_fails_loudly(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", CHANGED_UI)
-    script: list[Step] = [Act("left_single", Locate("#nowhere")), Fail("unreached")]
+    script: list[Step] = [Act("click", point=Locate("#nowhere")), Fail("unreached")]
 
     with pytest.raises(FakeReparoError, match="#nowhere"):
         async with FakeReparo(script, context=context) as reparo:

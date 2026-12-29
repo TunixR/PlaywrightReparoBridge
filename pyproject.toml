@@ -39,6 +39,7 @@ dev = [
     "vulture>=2.16",
     "complexipy>=9.0.0",
     "jscpd>=5.4.3",
+    "types-jsonschema>=4.25",
 ]
 
 [tool.pytest.ini_options]

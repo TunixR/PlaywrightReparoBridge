@@ -32,7 +32,7 @@ def recovery_script(case: Case) -> list[Step]:
 
 
 def _click(selector: str) -> list[Step]:
-    return [Act("left_single", Locate(selector)), _PAUSE]
+    return [Act("click", point=Locate(selector)), _PAUSE]
 
 
 def _open(row: Row) -> list[Step]:

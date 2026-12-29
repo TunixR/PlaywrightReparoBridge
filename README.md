@@ -265,8 +265,8 @@ from reparo_playwright_bridge.testing import Act, Continue, FakeReparo, Locate
 
 async def test_a_moved_approve_button_is_recovered(context) -> None:
     script = [
-        Act("left_single", Locate("#actions-menu")),  # click the centre of the element
-        Act("left_single", Locate("#approve")),
+        Act("click", point=Locate("#actions-menu")),  # click the centre of the element
+        Act("click", point=Locate("#approve")),
         Continue("read_status", []),  # resume at Task read_status, no loop pass
     ]
     async with FakeReparo(script, context=context) as reparo:

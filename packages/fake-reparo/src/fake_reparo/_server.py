@@ -8,14 +8,20 @@ import logging
 import secrets
 import socket
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
+from math import floor
 from types import TracebackType
-from typing import Any, Self, cast
+from typing import Any, NamedTuple, Self, cast
 
-from aiohttp import WSMessage, WSMsgType, web
+from aiohttp import web
 from pydantic import ValidationError
 
+from fake_reparo._action_definitions import unusable_definition, wrong_inputs
+from fake_reparo._connection import ContractBrokenError, RobotConnection
+from fake_reparo._images import Size, size_of_image
+from fake_reparo._observation import Observation, ObservationFrame
 from fake_reparo._payload_schema import CONTRACT_VERSION, RecoveryPayload
 from fake_reparo._steps import (
     TERMINAL_STEPS,
@@ -24,12 +30,12 @@ from fake_reparo._steps import (
     Continue,
     DeferredPoint,
     Fail,
+    Freeze,
     Observe,
     SendError,
     SendRaw,
     Silence,
     Step,
-    Target,
 )
 
 log = logging.getLogger("fake_reparo")
@@ -37,24 +43,25 @@ log.addHandler(logging.NullHandler())
 
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
 PING_INTERVAL = 10.0
+PONG_TIMEOUT = 60.0
+"""Seconds a Ping may go without its Pong before the Robot counts as lost."""
 INVALID_RECOVERY_PAYLOAD = "INVALID_RECOVERY_PAYLOAD"
 UNSUPPORTED_CONTRACT_VERSION = "UNSUPPORTED_CONTRACT_VERSION"
+INTERNAL_ERROR = "INTERNAL_ERROR"
 _REJECTED_PAYLOAD_CODES = (INVALID_RECOVERY_PAYLOAD, UNSUPPORTED_CONTRACT_VERSION)
-"""Codes Reparo follows with close 1003: it rejected the payload."""
-SCREENSHOT_BUDGET = 15.0
-"""Seconds the robot has to answer a screenshot request."""
+"""Codes Reparo follows with close 1003: it rejected the payload. The others close 1011."""
+OBSERVE_BUDGET = 60.0
+"""Seconds the Robot has to answer an `observe`, as Reparo gives it."""
 ACTION_BUDGET = 60.0
-"""Seconds the robot has to answer an action, so a robot that never replies can't hang a test."""
-_CLOSING = (WSMsgType.CLOSE, WSMsgType.CLOSING, WSMsgType.CLOSED, WSMsgType.ERROR)
-
-type Size = tuple[int, int]
-"""Width and height, in pixels."""
+"""Seconds the Robot has to answer an action, so a Robot that never replies can't hang a test."""
+_ABORT_LIMITS = {"error_code": 255, "error_description": 4096}
+"""The most characters each field of an `abort` may have."""
 
 type JsonObject = dict[str, Any]  # pyright: ignore[reportExplicitAny]  # decoded JSON holds any value
 
 
 class FakeReparoError(AssertionError):
-    """The script broke, or the robot broke the contract; raised when the `async with` ends."""
+    """The script broke, or the Robot broke the contract; raised when the `async with` ends."""
 
 
 @dataclass(frozen=True)
@@ -65,18 +72,37 @@ class Report:
     body: object
 
 
+class _Ending(NamedTuple):
+    """How a Recovery's socket closes."""
+
+    code: int = 1000
+    reason: str = ""
+
+
+class _RefusedPayloadError(Exception):
+    """A payload Reparo refuses. `logged` says why without the payload's values."""
+
+    def __init__(self, code: str, content: str, logged: str) -> None:
+        super().__init__(content)
+        self.code: str = code
+        self.logged: str = logged
+
+
 class FakeReparo:
     """Plays one hand-written Recovery script per payload, and records what the robot sent.
 
     `async with FakeReparo(script) as reparo:` serves the recovery WebSocket and
     `POST report_result` on localhost. Point the Bridge at `reparo.url` with `reparo.robot_key`.
 
-    It checks every reply to its own screenshot requests (`Observe`, `Act`): one binary JPEG,
-    within 15 s, at `expected_size` if given. A violation, or a broken script, is recorded in
-    `problems` and raises `FakeReparoError` when the `async with` ends.
+    It refuses the payloads Reparo refuses, unusable Recovery action definitions included, and
+    checks every Observation it asks for (`Observe`, `Act`): the frames of contract version 4,
+    within 60 s, the image at `expected_size` if given. It sends a WebSocket Ping every
+    `ping_interval` seconds, while the Robot observes or acts too, and the Robot must answer each
+    within `pong_timeout`. A violation, or a broken script, is recorded in `problems`, ends the
+    Recovery, and raises `FakeReparoError` when the `async with` ends.
 
-    A Bridge that knows its screen subclasses it: `screenshot_size` for a size that changes while
-    the script plays, and `locate` for its own `DeferredPoint` targets.
+    A Bridge that knows its screen subclasses it: `image_size` for a size that changes while the
+    script plays, and `locate` for its own `DeferredPoint` targets.
     """
 
     def __init__(
@@ -85,6 +111,7 @@ class FakeReparo:
         *,
         expected_size: Size | None = None,
         ping_interval: float = PING_INTERVAL,
+        pong_timeout: float = PONG_TIMEOUT,
     ) -> None:
         self._script: tuple[Step, ...] = tuple(script)
         early_ends = [s for s in self._script[:-1] if isinstance(s, TERMINAL_STEPS)]
@@ -94,17 +121,19 @@ class FakeReparo:
             )
         self._expected_size: Size | None = expected_size
         self.ping_interval: float = ping_interval
+        self.pong_timeout: float = pong_timeout
         self.robot_key: str = secrets.token_urlsafe(16)
         self.payloads: list[JsonObject] = []
+        self.observations: list[Observation] = []
+        """Every good answer to `Observe` and `Act`, in order."""
         self.replies: list[object] = []
+        """Every frame the robot sent after its payload, but its aborts: JSON decoded, binary as is."""
         self.aborts: list[JsonObject] = []
         self.reports: list[Report] = []
         self.script_exhausted: bool = False
         self.problems: list[str] = []
         """Contract violations and script errors; any of them fails the `async with` loudly."""
         self._payload_received: asyncio.Event = asyncio.Event()
-        self._incoming: asyncio.Queue[object] = asyncio.Queue()
-        """The robot's replies, for the steps that wait on one."""
         self._recovery_ids: set[str] = set()
         self._runner: web.AppRunner | None = None
         self._port: int | None = None
@@ -116,12 +145,12 @@ class FakeReparo:
             raise RuntimeError("FakeReparo is not running; use `async with`")
         return f"http://127.0.0.1:{self._port}"
 
-    def screenshot_size(self) -> Size | None:
-        """The size a screenshot must have now; None accepts any."""
+    def image_size(self) -> Size | None:
+        """The size an Observation's image must have now; None accepts any."""
         return self._expected_size
 
     async def locate(self, target: DeferredPoint) -> Sequence[float]:
-        """Where `target` is now, in the screenshot's coordinates; raises to break the script."""
+        """The x and y of `target` now, in the image's pixels; raises to break the script."""
         raise NotImplementedError(f"this FakeReparo can't locate {target!r}")
 
     async def wait_for_payload(self) -> None:
@@ -182,282 +211,265 @@ class FakeReparo:
         if request.headers.get(ROBOT_KEY_HEADER) != self.robot_key:
             log.warning("FakeReparo rejected a robot key (HTTP 403)")
             return web.Response(status=403)
-        ws = web.WebSocketResponse(max_msg_size=0)
-        _ = await ws.prepare(request)
-        pinger = asyncio.create_task(self._keep_alive(ws))
-        try:
-            await self._serve(ws)
-        finally:
-            _ = pinger.cancel()
+        robot = RobotConnection(
+            request, ping_interval=self.ping_interval, pong_timeout=self.pong_timeout
+        )
+        ws = await robot.accept()
+        with suppress(ConnectionError):  # the Robot left first
+            ending = await self._serve(robot)
+            await robot.close(*ending)
         return ws
 
-    async def _keep_alive(self, ws: web.WebSocketResponse) -> None:
-        """Ping every `ping_interval` seconds, as Reparo does, until the socket closes."""
-        while not ws.closed:
-            await asyncio.sleep(self.ping_interval)
-            try:
-                await ws.send_json({"type": "ping"})
-            except ConnectionError:
-                return
-
-    async def _serve(self, ws: web.WebSocketResponse) -> None:
-        """Take one payload, then play the script while recording what the robot sends."""
-        first = await ws.receive()
-        if first.type in _CLOSING:
-            return
-        decoded = _decode_json_text(first)
-        if decoded is None:
-            log.warning("FakeReparo rejected the payload (close 1003): not JSON text")
-            await self._reject_payload(
-                ws, INVALID_RECOVERY_PAYLOAD, "The payload must be JSON text"
-            )
-            return
-        if isinstance(decoded, dict):
-            self.payloads.append(cast(JsonObject, decoded))
-            self._payload_received.set()
-        if not _speaks_contract_version(cast(object, decoded)):
-            log.warning(
-                "FakeReparo rejected the payload (close 1003): its contract_version isn't %s",
-                CONTRACT_VERSION,
-            )
-            await self._reject_payload(
-                ws,
-                UNSUPPORTED_CONTRACT_VERSION,
-                f"Reparo speaks contract version {CONTRACT_VERSION}",
-            )
-            return
+    async def _serve(self, robot: RobotConnection) -> _Ending:
+        """Recover until the script ends, the Robot leaves or aborts, or something breaks."""
+        recovering = asyncio.create_task(self._recover(robot))
+        reading = asyncio.create_task(self._read(robot))
+        pinging = asyncio.create_task(robot.keep_alive())
+        tasks = (recovering, reading, pinging)
         try:
-            _ = RecoveryPayload.model_validate(decoded)
-        except ValidationError as exc:
-            log.warning(
-                "FakeReparo rejected the payload (close 1003): %s",
-                _error_locations(exc),
-            )
-            await self._reject_payload(ws, INVALID_RECOVERY_PAYLOAD, str(exc))
-            return
-        payload = cast(JsonObject, decoded)
-        reader = asyncio.create_task(self._record_robot_frames(ws))
-        player = asyncio.create_task(self._play(ws, payload))
-        try:
-            _ = await asyncio.wait(
-                {reader, player}, return_when=asyncio.FIRST_COMPLETED
-            )
-            if player.done() and (exc := player.exception()) is not None:
-                # A broken script stays loud: it fails the `async with`, and ends the Recovery.
-                self.problems.append(f"the script broke: {exc}")
-                log.error("FakeReparo's script broke: %s", exc)
-                _ = await ws.close()
-            elif reader.done():  # the robot closed first: nothing left to play to
-                _ = player.cancel()
-            _ = await asyncio.gather(reader, player, return_exceptions=True)
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         finally:
-            _ = reader.cancel()
-            _ = player.cancel()
+            for task in tasks:
+                _ = task.cancel()
+            _ = await asyncio.gather(*tasks, return_exceptions=True)
+        for task in done:
+            exc = task.exception()
+            if exc is not None and not isinstance(exc, ConnectionError):
+                return await self._broken(robot, exc)
+        return recovering.result() if recovering in done else _Ending()
 
-    async def _reject_payload(
-        self, ws: web.WebSocketResponse, code: str, content: str
-    ) -> None:
-        await ws.send_json({"type": "error", "code": code, "content": content})
-        _ = await ws.close(code=1003, message=code.encode())
+    async def _broken(self, robot: RobotConnection, exc: BaseException) -> _Ending:
+        """Fail the `async with`, and end the Recovery as Reparo ends one it can't go on with."""
+        if isinstance(exc, ContractBrokenError):
+            problem = f"the robot broke the contract: {exc}"
+        else:
+            problem = f"the script broke: {exc}"
+        self.problems.append(problem)
+        log.error("FakeReparo: %s", problem)
+        return await _send_error(robot, INTERNAL_ERROR, problem)
 
-    async def _record_robot_frames(self, ws: web.WebSocketResponse) -> None:
-        """Record every frame the robot sends after its payload, until the socket closes."""
-        async for frame in ws:
-            if frame.type is WSMsgType.BINARY:
-                self._reply(cast(bytes, frame.data))
-                continue
-            if frame.type is not WSMsgType.TEXT:
-                continue
-            text = cast(str, frame.data)
-            try:
-                message = cast(object, json.loads(text))
-            except json.JSONDecodeError:
-                self._reply(text)
-                continue
-            if isinstance(message, dict):
-                obj = cast(JsonObject, message)
-                if obj.get("type") == "abort":
-                    self.aborts.append(obj)
-                    continue
-                message = obj
-            self._reply(message)
+    async def _read(self, robot: RobotConnection) -> None:
+        """Hand on the payload, then record and hand on each reply, until an abort or the close."""
+        handed_over = False
+        async for frame in robot.frames():
+            message = _decode(frame)
+            fields = _fields(message)
+            if fields.get("type") == "abort":
+                self.aborts.append(fields)
+                _check_abort(fields)
+                return
+            if handed_over:
+                self.replies.append(message)
+            robot.add_reply(message)
+            handed_over = True
 
-    def _reply(self, reply: object) -> None:
-        self.replies.append(reply)
-        self._incoming.put_nowait(reply)
+    async def _recover(self, robot: RobotConnection) -> _Ending:
+        """Take one payload, then play the script."""
+        sent = await robot.reply()
+        if isinstance(sent, dict):
+            self.payloads.append(_fields(cast(object, sent)))
+            self._payload_received.set()
+        try:
+            payload = _accept(cast(object, sent))
+        except _RefusedPayloadError as refused:
+            log.warning(
+                "FakeReparo rejected the payload (close 1003): %s", refused.logged
+            )
+            return await _send_error(robot, refused.code, str(refused))
+        return await self._play(robot, payload)
 
-    async def _play(self, ws: web.WebSocketResponse, payload: JsonObject) -> None:
-        echoed = cast(object, payload.get("variables", {}))
+    async def _play(self, robot: RobotConnection, payload: RecoveryPayload) -> _Ending:
         for step in self._script:
             match step:
                 case Observe():
-                    await self._screenshot(ws)
+                    _ = await self._observe(robot)
                 case Act():
-                    await self._act(ws, step)
-                case Continue():
-                    await self._send_done(
-                        ws,
-                        success=True,
-                        process_finished=step.process_finished,
-                        task_id=step.task_id,
-                        loop_iteration=step.loop_iteration,
-                        variables=echoed if step.variables is None else step.variables,
-                    )
-                    return
-                case Fail():
-                    log.info("FakeReparo fails the Recovery: %s", step.reason)
-                    await self._send_done(
-                        ws,
-                        success=False,
-                        process_finished=False,
-                        task_id=None,
-                        loop_iteration=[],
-                        variables=echoed,
-                    )
-                    return
-                case SendError():
-                    await ws.send_json(
-                        {"type": "error", "code": step.code, "content": step.content}
-                    )
-                    code = 1003 if step.code in _REJECTED_PAYLOAD_CODES else 1000
-                    _ = await ws.close(code=code)
-                    return
-                case Close():
-                    _ = await ws.close()
-                    return
-                case SendRaw(frame=bytes() as frame):
-                    await ws.send_bytes(frame)
-                case SendRaw(frame=str() as frame):
-                    await ws.send_str(frame)
-                case SendRaw(frame=frame):
-                    await ws.send_json(frame)
+                    await self._act(robot, step, payload)
+                case SendRaw():
+                    await robot.send(step.frame)
                 case Silence():
                     await asyncio.sleep(step.seconds)
+                case Freeze():
+                    await robot.freeze(step.seconds)
+                case Continue() | Fail():
+                    await robot.send(self._done(step, payload.variables))
+                    return _Ending()
+                case SendError():
+                    return await _send_error(robot, step.code, step.content)
+                case Close():
+                    return _Ending()
         self.script_exhausted = True
         log.warning(
             "FakeReparo's script ran out without a terminal step; closing the socket"
         )
-        _ = await ws.close()
+        return _Ending()
 
-    async def _screenshot(self, ws: web.WebSocketResponse) -> None:
-        """Ask for a screenshot and check the reply: one binary JPEG, in time, at the right size."""
-        self._drain()
-        await ws.send_json({"type": "screenshot", "content": ""})
+    async def _observe(self, robot: RobotConnection) -> Observation:
+        """Ask for an Observation and check it: in time, well formed, its image at the right size."""
+        started = asyncio.get_running_loop().time()
+        await robot.ask({"type": "observe", "content": {}})
         try:
-            async with asyncio.timeout(SCREENSHOT_BUDGET):
-                reply = await self._incoming.get()
+            async with asyncio.timeout(OBSERVE_BUDGET):
+                frame = ObservationFrame.read(await robot.reply())
+                if isinstance(frame, str):
+                    raise ContractBrokenError(f"an Observation was wrong: {frame}")
+                image = None if frame.image is None else await robot.reply()
         except TimeoutError:
-            self._violation(f"no screenshot reply within {SCREENSHOT_BUDGET:g} s")
-            return
-        if not isinstance(reply, bytes):
-            self._violation(f"a screenshot reply was not binary: {reply!r:.200}")
-            return
-        size = jpeg_size(reply)
+            raise ContractBrokenError(
+                f"no whole Observation within {OBSERVE_BUDGET:g} s"
+            ) from None
+        media_type = None if frame.image is None else frame.image.media_type
+        size = None if media_type is None else self._checked_size(media_type, image)
+        observation = Observation(
+            text=frame.text,
+            media_type=media_type,
+            image=image if isinstance(image, bytes) else None,
+            size=size,
+            seconds=asyncio.get_running_loop().time() - started,
+        )
+        self.observations.append(observation)
+        return observation
+
+    def _checked_size(self, media_type: str, image: object) -> Size:
+        """The size of an Observation's image, which must be of its media type and the right size."""
+        if not isinstance(image, bytes):
+            raise ContractBrokenError(
+                f"an Observation's image was not a binary frame: {image!r:.200}"
+            )
+        size = size_of_image(media_type, image)
         if size is None:
-            self._violation("a screenshot reply was not a JPEG")
-            return
-        expected = self.screenshot_size()
+            raise ContractBrokenError(
+                f"an Observation's image was not the {media_type} it said"
+            )
+        expected = self.image_size()
         if expected is not None and size != expected:
-            self._violation(
-                f"a screenshot reply was {size[0]}x{size[1]}, "
+            raise ContractBrokenError(
+                f"an Observation's image was {size[0]}x{size[1]}, "
                 + f"not the expected {expected[0]}x{expected[1]}"
             )
+        return size
 
-    async def _act(self, ws: web.WebSocketResponse, step: Act) -> None:
-        """A screenshot request, then the action, its targets located just before sending."""
-        await self._screenshot(ws)
-        inputs: dict[str, object] = {}
-        if step.target is not None:
-            inputs["start_box"] = await self._point(step.target)
-        for name, value in step.inputs.items():
-            inputs[name] = (
-                await self._point(value) if isinstance(value, DeferredPoint) else value
-            )
-        self._drain()
-        await ws.send_json(
-            {
-                "type": "action",
-                "content": {"action_type": step.action_type, "action_inputs": inputs},
-            }
-        )
+    async def _act(
+        self, robot: RobotConnection, step: Act, payload: RecoveryPayload
+    ) -> None:
+        """An `observe`, then the action, its Points located just before sending."""
+        name = step.action_type
+        definition = next((d for d in payload.recovery_actions if d.name == name), None)
+        if definition is None:
+            raise ValueError(f"the robot defines no Recovery action {name!r}")
+        observation = await self._observe(robot)
+        inputs = await self._located(step.inputs)
+        wrong = wrong_inputs(definition, inputs, observation.size)
+        if wrong is not None:
+            raise ValueError(f"Reparo would never send this {name!r} action: {wrong}")
+        content = {"action_type": name, "action_inputs": inputs}
+        await robot.ask({"type": "action", "content": content})
         try:
             async with asyncio.timeout(ACTION_BUDGET):
-                _ = await self._incoming.get()
+                reply = await robot.reply()
         except TimeoutError:
-            self._violation(
-                f"no reply to a {step.action_type} action within {ACTION_BUDGET:g} s"
+            raise ContractBrokenError(
+                f"no reply to a {name!r} action within {ACTION_BUDGET:g} s"
+            ) from None
+        if not isinstance(reply, dict):
+            raise ContractBrokenError(
+                f"the reply to a {name!r} action was not a JSON object: {reply!r:.200}"
             )
 
-    async def _point(self, target: Target) -> list[float]:
-        point = (
-            await self.locate(target) if isinstance(target, DeferredPoint) else target
-        )
-        return [float(v) for v in point]
+    async def _located(self, value: object) -> object:
+        """`value` with each `DeferredPoint` in it replaced by the pixel it is at."""
+        match value:
+            case DeferredPoint():
+                x, y = await self.locate(value)
+                return {"x": floor(x), "y": floor(y)}
+            case Mapping():
+                items = cast(Mapping[str, object], value).items()
+                return {key: await self._located(item) for key, item in items}
+            case list() | tuple():
+                return [
+                    await self._located(item) for item in cast(Sequence[object], value)
+                ]
+            case _:
+                return value
 
-    def _drain(self) -> None:
-        """Forget replies no step waited on (to `SendRaw` requests), so the next one is ours."""
-        while not self._incoming.empty():
-            _ = self._incoming.get_nowait()
-
-    def _violation(self, problem: str) -> None:
-        log.error("FakeReparo: the robot broke the contract: %s", problem)
-        self.problems.append(problem)
-
-    async def _send_done(
-        self,
-        ws: web.WebSocketResponse,
-        *,
-        success: bool,
-        process_finished: bool,
-        task_id: str | None,
-        loop_iteration: list[int],
-        variables: object,
-    ) -> None:
-        """Send `done` with a new Recovery id, then close."""
+    def _done(self, step: Continue | Fail, echoed: dict[str, object]) -> JsonObject:
+        """The `done` that ends the Recovery, with a new Recovery id."""
+        if isinstance(step, Fail):
+            log.info("FakeReparo fails the Recovery: %s", step.reason)
+            success, step = False, Continue(None, [])
+        else:
+            success = True
         recovery_id = str(uuid.uuid4())
         self._recovery_ids.add(recovery_id)
         content = {
             "success": success,
-            "process_finished": process_finished,
-            "continue_from_task_id": task_id,
-            "loop_iteration": list(loop_iteration),
-            "variables": variables,
+            "process_finished": step.process_finished,
+            "continue_from_task_id": step.task_id,
+            "loop_iteration": list(step.loop_iteration),
+            "variables": echoed if step.variables is None else step.variables,
         }
-        await ws.send_json({"type": "done", "content": content, "id": recovery_id})
-        _ = await ws.close()
+        return {"type": "done", "content": content, "id": recovery_id}
 
 
-def jpeg_size(data: bytes) -> Size | None:
-    """The (width, height) in a JPEG's start-of-frame header, or None if it isn't a JPEG."""
-    if data[:3] != b"\xff\xd8\xff":
-        return None
-    i = 2
-    while i + 9 <= len(data) and data[i] == 0xFF:
-        marker, length = data[i + 1], int.from_bytes(data[i + 2 : i + 4])
-        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-            height = int.from_bytes(data[i + 5 : i + 7])
-            width = int.from_bytes(data[i + 7 : i + 9])
-            return width, height
-        i += 2 + length
-    return None
+async def _send_error(robot: RobotConnection, code: str, content: str) -> _Ending:
+    """Send an `error` frame; return the close Reparo follows it with."""
+    await robot.send({"type": "error", "code": code, "content": content})
+    return _Ending(1003 if code in _REJECTED_PAYLOAD_CODES else 1011, code)
 
 
-def _decode_json_text(frame: WSMessage) -> object | None:
-    """The frame's JSON value, or None when it is not a JSON text frame."""
-    if frame.type is not WSMsgType.TEXT:
-        return None
+def _accept(sent: object) -> RecoveryPayload:
+    """The payload in the robot's first frame, checked in Reparo's order: version, payload, definitions."""
+    if isinstance(sent, str | bytes):  # what `_decode` leaves as it came
+        raise _RefusedPayloadError(
+            INVALID_RECOVERY_PAYLOAD, "The payload must be JSON text", "not JSON text"
+        )
+    fields = _fields(sent)
+    version = cast(object, fields.get("contract_version"))
+    if (
+        type(version) is not int or version != CONTRACT_VERSION
+    ):  # 4.0 and true aren't it
+        named = json.dumps(version) if "contract_version" in fields else "none"
+        raise _RefusedPayloadError(
+            UNSUPPORTED_CONTRACT_VERSION,
+            f"Reparo speaks robot contract version {CONTRACT_VERSION}, "
+            + f"and the Robot sent version {named}",
+            f"its contract_version isn't {CONTRACT_VERSION}",
+        )
     try:
-        return cast(object, json.loads(cast(str, frame.data)))
+        payload = RecoveryPayload.model_validate(sent)
+    except ValidationError as exc:
+        raise _RefusedPayloadError(
+            INVALID_RECOVERY_PAYLOAD, str(exc), _error_locations(exc)
+        ) from exc
+    unusable = unusable_definition(payload.recovery_actions)
+    if unusable is not None:
+        raise _RefusedPayloadError(INVALID_RECOVERY_PAYLOAD, unusable, unusable)
+    return payload
+
+
+def _check_abort(abort: JsonObject) -> None:
+    """An `abort` says why, within the lengths Reparo stores."""
+    for name, limit in _ABORT_LIMITS.items():
+        value = cast(object, abort.get(name))
+        if not isinstance(value, str) or len(value) > limit:
+            raise ContractBrokenError(
+                f"an abort's {name} must be text of {limit} characters at most"
+            )
+
+
+def _decode(frame: str | bytes) -> object:
+    """A text frame's JSON value; the frame itself when it is binary or not JSON."""
+    if isinstance(frame, bytes):
+        return frame
+    try:
+        return cast(object, json.loads(frame))
     except json.JSONDecodeError:
-        return None
+        return frame
 
 
-def _speaks_contract_version(payload: object) -> bool:
-    """Whether `contract_version` is the JSON integer Reparo accepts; `2.0` and `true` aren't."""
-    if not isinstance(payload, dict):
-        return False
-    sent = cast(JsonObject, payload).get("contract_version")
-    return type(sent) is int and sent == CONTRACT_VERSION
+def _fields(message: object) -> JsonObject:
+    """A JSON object's fields; none for anything else."""
+    return cast(JsonObject, message) if isinstance(message, dict) else {}
 
 
 def _error_locations(exc: ValidationError) -> str:

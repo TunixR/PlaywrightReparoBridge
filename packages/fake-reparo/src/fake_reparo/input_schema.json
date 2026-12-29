@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/closed_object",
+  "$defs": {
+    "closed_object": {
+      "type": "object",
+      "properties": {
+        "type": { "const": "object" },
+        "description": { "type": "string" },
+        "properties": {
+          "type": "object",
+          "additionalProperties": { "$ref": "#/$defs/property" }
+        },
+        "required": { "type": "array", "items": { "type": "string" } },
+        "additionalProperties": { "const": false }
+      },
+      "required": ["type", "additionalProperties"],
+      "additionalProperties": false
+    },
+    "property": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["string", "integer", "number", "boolean", "array", "object"] }
+      },
+      "required": ["type"],
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "enum": ["string", "integer", "number", "boolean"] } } },
+          "then": { "$ref": "#/$defs/scalar" }
+        },
+        {
+          "if": { "properties": { "type": { "const": "array" } } },
+          "then": { "$ref": "#/$defs/array" }
+        },
+        {
+          "if": { "properties": { "type": { "const": "object" } } },
+          "then": {
+            "if": { "required": ["format"] },
+            "then": { "$ref": "#/$defs/point" },
+            "else": { "$ref": "#/$defs/closed_object" }
+          }
+        }
+      ]
+    },
+    "scalar": {
+      "properties": {
+        "type": true,
+        "description": { "type": "string" },
+        "enum": { "type": "array", "minItems": 1 }
+      },
+      "additionalProperties": false
+    },
+    "array": {
+      "properties": {
+        "type": true,
+        "description": { "type": "string" },
+        "items": { "$ref": "#/$defs/property" }
+      },
+      "required": ["items"],
+      "additionalProperties": false
+    },
+    "point": {
+      "properties": {
+        "type": true,
+        "description": { "type": "string" },
+        "format": { "const": "point" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
