@@ -1,35 +1,113 @@
-"""VisionModality: Reparo sees screenshots and aims Recovery actions at coordinates."""
+"""VisionModality: Reparo sees screenshots and aims Recovery actions at Points on them."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
 from datetime import timedelta
-from typing import Literal, cast
 
 from playwright.async_api import Page
 
 from reparo_playwright_bridge._keys import DEFAULT_KEY_TABLE, map_key, split_hotkey
+from reparo_playwright_bridge._modality import (
+    Image,
+    Observation,
+    RecoveryActionDefinition,
+)
 
 DEFAULT_SCROLL_MAGNITUDE = 300
 DEFAULT_DRAG_STEPS = 20
 DEFAULT_SCREENSHOT_BUDGET = timedelta(seconds=15)
+CAPTURE_INTERVAL = 0.25
+"""Seconds between two captures while the page settles."""
+SETTLE_BUDGET = 3.5
+"""Seconds the page has to settle; one that never does (an animation) is shown as it is then."""
 
-_ACTION_ALIASES: Mapping[str, str] = {
-    "click": "left_single",
-    "select": "drag",
-    "press": "keydown",
-    "release": "keyup",
-}
-"""Action types Reparo's reference robot also accepts, and the action each one is."""
+
+def _string(description: str, **more: object) -> dict[str, object]:
+    return {"type": "string", "description": description, **more}
+
+
+def _point_at(description: str) -> dict[str, object]:
+    return {"type": "object", "format": "point", "description": description}
+
+
+def _action(
+    name: str, description: str, **inputs: dict[str, object]
+) -> RecoveryActionDefinition:
+    """A definition whose `inputs` are all required."""
+    schema: dict[str, object] = {
+        "type": "object",
+        "properties": inputs,
+        "required": list(inputs),
+        "additionalProperties": False,
+    }
+    return RecoveryActionDefinition(name, description, schema)
+
+
+_ELEMENT = _point_at("A point on the UI element.")
+
+# Reparo's agents were tuned with these descriptions: a new wording can change how they act.
+RECOVERY_ACTIONS = (
+    _action("click", "Left-click on a UI element.", point=_ELEMENT),
+    _action("double_click", "Double left-click on a UI element.", point=_ELEMENT),
+    _action("right_click", "Right-click on a UI element.", point=_ELEMENT),
+    _action(
+        "hover",
+        "Move the mouse cursor over a UI element without clicking.",
+        point=_ELEMENT,
+    ),
+    _action(
+        "type_text",
+        "Type text into the currently focused input field.",
+        content=_string("Text to type. Use \\n at the end to submit (press Enter)."),
+    ),
+    _action(
+        "hotkey",
+        "Press a keyboard shortcut (e.g. 'ctrl c', 'alt f4', 'ctrl -' to zoom out, "
+        + "'ctrl +' to zoom in). Split keys with a space, use lowercase, max 3 keys. "
+        + "Key names: ctrl, shift, alt, win, enter, esc, tab, space, backspace, delete, up, down, "
+        + "left, right, pageup, pagedown, home, end, f1-f12, or the character itself "
+        + "(a, 1, -, +, =).",
+        key=_string(
+            "Space-separated key names in lowercase, e.g. 'ctrl v' or 'ctrl shift s'."
+        ),
+    ),
+    _action(
+        "key_down",
+        "Press and hold a keyboard key.",
+        key=_string("Key name, e.g. 'shift', 'ctrl', 'alt'."),
+    ),
+    _action(
+        "key_up",
+        "Release a keyboard key that was held down.",
+        key=_string("Key name, e.g. 'shift', 'ctrl', 'alt'."),
+    ),
+    _action(
+        "scroll",
+        "Scroll in the given direction ('up', 'down', 'left', 'right') at a screen location.",
+        direction=_string(
+            "The direction to scroll.", enum=["up", "down", "left", "right"]
+        ),
+        point=_point_at(
+            "A point inside the area to scroll (the page, a list, or a specific element)."
+        ),
+    ),
+    _action(
+        "drag",
+        "Click and drag from one screen location to another.",
+        start=_point_at("Drag origin."),
+        end=_point_at("Drag destination."),
+    ),
+)
 
 
 class VisionModality:
-    """Screenshot Observations and coordinate Recovery actions, as Reparo's reference robot does them.
+    """Screenshot Observations, and mouse and keyboard Recovery actions aimed at Points on them.
 
     Settings: `scroll_magnitude` (CSS px per `scroll`), `drag_steps` (interpolated mouse moves
-    per `drag`), `screenshot_budget` (how long a screenshot may take) and `key_table` (pyautogui
-    key names to Playwright key names; defaults to `DEFAULT_KEY_TABLE`).
+    per `drag`), `screenshot_budget` (how long a screenshot may take) and `key_table` (the key
+    names Reparo's agents write to Playwright key names; defaults to `DEFAULT_KEY_TABLE`).
     """
 
     def __init__(
@@ -54,12 +132,21 @@ class VisionModality:
         return "vision"
 
     @property
-    def target_kinds(self) -> frozenset[str]:
-        return frozenset({"coordinates"})
+    def recovery_actions(self) -> tuple[RecoveryActionDefinition, ...]:
+        return RECOVERY_ACTIONS
 
-    async def observe(self, page: Page, request: Mapping[str, object]) -> bytes:
-        """A viewport-only JPEG at CSS scale, so its pixels are the coordinates Reparo sends."""
-        del request  # a screenshot request carries nothing the capture depends on
+    async def observe(self, page: Page) -> Observation:
+        """The page once two captures in a row match, or as it is after `SETTLE_BUDGET`."""
+        loop = asyncio.get_running_loop()
+        settle_by = loop.time() + SETTLE_BUDGET
+        shot, previous = await self._capture(page), None
+        while shot != previous and loop.time() + CAPTURE_INTERVAL < settle_by:
+            await asyncio.sleep(CAPTURE_INTERVAL)
+            shot, previous = await self._capture(page), shot
+        return Observation(image=Image("image/jpeg", shot))
+
+    async def _capture(self, page: Page) -> bytes:
+        """A viewport-only JPEG at CSS scale, so its pixels are the mouse's coordinates."""
         return await page.screenshot(
             type="jpeg",
             scale="css",
@@ -67,72 +154,46 @@ class VisionModality:
             timeout=self.screenshot_budget.total_seconds() * 1000,
         )
 
-    async def act(
-        self, page: Page, action: Mapping[str, object]
-    ) -> Mapping[str, object]:
-        """Perform one Recovery action on `page` and reply `{success, action_type, error?}`.
-
-        Never raises for a bad action or a Playwright error; the failure goes in the reply.
-        """
-        action_type = str(action.get("action_type", "unknown"))
-        try:
-            inputs = action.get("action_inputs", {})
-            if not isinstance(inputs, Mapping):
-                raise TypeError("action_inputs must be an object")
-            await self._perform(
-                page,
-                _ACTION_ALIASES.get(action_type, action_type),
-                cast("Mapping[object, object]", inputs),
-            )
-        except Exception as exc:  # noqa: BLE001 - every failure becomes the reply
-            return {"success": False, "action_type": action_type, "error": str(exc)}
-        return {"success": True, "action_type": action_type}
-
-    async def _perform(
-        self, page: Page, action_type: str, inputs: Mapping[object, object]
-    ) -> None:
+    async def act(self, page: Page, name: str, inputs: Mapping[str, object]) -> None:
+        """Perform one of `RECOVERY_ACTIONS` on `page`."""
         mouse, keyboard = page.mouse, page.keyboard
-        match action_type:
-            case "left_single":
-                await mouse.click(*_point(page, inputs, "start_box"))
-            case "left_double":
-                await mouse.dblclick(*_point(page, inputs, "start_box"))
-            case "right_single":
-                await mouse.click(*_point(page, inputs, "start_box"), button="right")
+        match name:
+            case "click":
+                await mouse.click(*_point(inputs, "point"))
+            case "double_click":
+                await mouse.dblclick(*_point(inputs, "point"))
+            case "right_click":
+                await mouse.click(*_point(inputs, "point"), button="right")
             case "hover":
-                await mouse.move(*_point(page, inputs, "start_box"))
-            case "type":
-                content = str(inputs.get("content") or "")
+                await mouse.move(*_point(inputs, "point"))
+            case "type_text":
+                content = _text(inputs, "content")
                 await keyboard.insert_text(content.rstrip("\n"))
                 if content.endswith("\n"):
                     await keyboard.press("Enter")
             case "hotkey":
-                keys = split_hotkey(_key_input(inputs))
+                keys = split_hotkey(_text(inputs, "key"))
                 if not keys:
                     raise ValueError("hotkey requires one or more keys")
                 await keyboard.press("+".join(self._key(k) for k in keys))
-            case "keydown":
+            case "key_down":
                 await keyboard.down(self._single_key(inputs))
-            case "keyup":
+            case "key_up":
                 await keyboard.up(self._single_key(inputs))
             case "scroll":
                 await self._scroll(page, inputs)
             case "drag":
-                sx, sy = _point(page, inputs, "start_box")
-                ex, ey = _point(page, inputs, "end_box")
-                await mouse.move(sx, sy)
+                start, end = _point(inputs, "start"), _point(inputs, "end")
+                await mouse.move(*start)
                 await mouse.down()
-                await mouse.move(ex, ey, steps=self.drag_steps)
+                await mouse.move(*end, steps=self.drag_steps)
                 await mouse.up()
-            case "wait":
-                await asyncio.sleep(_wait_seconds(inputs))
             case _:
-                raise ValueError(f"Unsupported action_type: {action_type}")
+                raise ValueError(f"vision has no Recovery action {name}")
 
-    async def _scroll(self, page: Page, inputs: Mapping[object, object]) -> None:
-        direction = str(inputs.get("direction", "")).lower()
+    async def _scroll(self, page: Page, inputs: Mapping[str, object]) -> None:
         step = self.scroll_magnitude
-        match direction:
+        match inputs.get("direction"):
             case "down":
                 dx, dy = 0, step
             case "up":
@@ -142,71 +203,32 @@ class VisionModality:
             case "left":
                 dx, dy = -step, 0
             case _:
-                raise ValueError(
-                    f"Invalid scroll direction: {direction}. Must be 'up', 'down', 'left', or 'right'."
-                )
-        await page.mouse.move(*_point(page, inputs, "start_box"))
+                raise ValueError("direction must be 'up', 'down', 'left' or 'right'")
+        await page.mouse.move(*_point(inputs, "point"))
         await page.mouse.wheel(dx, dy)
 
     def _key(self, name: str) -> str:
         return map_key(name, self.key_table)
 
-    def _single_key(self, inputs: Mapping[object, object]) -> str:
-        raw = _key_input(inputs)
+    def _single_key(self, inputs: Mapping[str, object]) -> str:
+        raw = _text(inputs, "key")
         name = raw if raw == " " else raw.strip()  # a bare space is the space bar
         if not name:
-            raise ValueError("requires a key")
+            raise ValueError("key must name a key")
         return self._key(name)
 
 
-def _point(
-    page: Page, inputs: Mapping[object, object], field: str
-) -> tuple[float, float]:
-    """The CSS-pixel point the `[x, y]` or `[x1, y1, x2, y2]` box in `inputs[field]` aims at.
-
-    Assumes absolute coordinates in the viewport's coordinate space: CSS pixels from the
-    viewport's top-left corner, the same space as `observe`'s screenshot, not the page's.
-    A box is reduced to its centre. On each axis, values all ≤ 1.0 are a fraction of the viewport.
-    """
-    box = inputs.get(field)
-    if not isinstance(box, list | tuple):
-        raise TypeError(f"{field} must be a list")
-    match [float(v) for v in box]:  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-        case [x, y]:
-            x1, y1, x2, y2 = x, y, x, y
-        case [x1, y1, x2, y2]:
-            pass
+def _point(inputs: Mapping[str, object], field: str) -> tuple[int, int]:
+    """The Point in `inputs[field]`: pixels of the screenshot, which are the viewport's CSS pixels."""
+    match inputs.get(field):
+        case {"x": int() as x, "y": int() as y}:
+            return x, y
         case _:
-            raise ValueError(f"{field} must have length 2 or 4")
-    return (
-        _axis_centre(page, x1, x2, "width"),
-        _axis_centre(page, y1, y2, "height"),
-    )
+            raise ValueError(f"{field} must be a Point: whole numbers x and y")
 
 
-def _axis_centre(
-    page: Page, low: float, high: float, extent: Literal["width", "height"]
-) -> float:
-    """The CSS-pixel centre of one axis of a box; values all ≤ 1.0 scale by the viewport."""
-    centre = (low + high) / 2
-    if low > 1.0 or high > 1.0:
-        return centre
-    viewport = page.viewport_size
-    if viewport is None:
-        raise ValueError("normalised coordinates need a fixed viewport")
-    return centre * viewport[extent]
-
-
-def _key_input(inputs: Mapping[object, object]) -> str:
-    return str(inputs.get("hotkey") or inputs.get("key") or inputs.get("press") or "")
-
-
-def _wait_seconds(inputs: Mapping[object, object]) -> float:
-    raw = inputs.get("seconds", inputs.get("duration", inputs.get("time", 0)))
-    try:
-        seconds = float(raw)  # pyright: ignore[reportArgumentType]
-    except (TypeError, ValueError):
-        raise ValueError("wait requires a numeric seconds/duration") from None
-    if seconds < 0:
-        raise ValueError("wait seconds must be non-negative")
-    return seconds
+def _text(inputs: Mapping[str, object], field: str) -> str:
+    value = inputs.get(field)
+    if not isinstance(value, str):
+        raise TypeError(f"{field} must be text")
+    return value

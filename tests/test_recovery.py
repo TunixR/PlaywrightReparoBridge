@@ -88,7 +88,7 @@ async def test_a_ui_failure_sends_one_payload_and_a_failed_recovery_ends_the_run
     assert result.failure.task_id == "click_approve"
     assert len(reparo.payloads) == 1
     payload = reparo.payloads[0]
-    assert payload["contract_version"] == 3
+    assert payload["contract_version"] == 4
     assert payload["process_name"] == "approve requests"
     assert payload["platform"] == "playwright"
     assert payload["errored_act"]["event_name"] == "Click Approve"
@@ -367,7 +367,7 @@ async def test_entries_name_their_task_and_the_recovery_task_is_sent(
     assert payload["recovery_task"] == "Approve it by hand"
 
 
-async def test_the_activity_name_is_the_recovery_task_when_the_activity_declares_none(
+async def test_no_recovery_task_is_sent_when_the_activity_declares_none(
     context: BrowserContext, site: FixtureServer
 ) -> None:
     _ = site.page("/page", PAGE)
@@ -380,7 +380,7 @@ async def test_the_activity_name_is_the_recovery_task_when_the_activity_declares
             case_id=1,
         )
 
-    assert reparo.payloads[0]["recovery_task"] == "Approve the request"
+    assert reparo.payloads[0]["recovery_task"] is None
 
 
 # --------------------------------------------------------------------------- Reparo's answer
@@ -419,7 +419,7 @@ async def test_a_reparo_error_gives_recovery_unavailable(
         ("INVALID_RECOVERY_PAYLOAD", "ui_log.0.timestamp: bad"),
         (
             "UNSUPPORTED_CONTRACT_VERSION",
-            "Reparo speaks contract version 3; the payload sent 2.",
+            "Reparo speaks robot contract version 5, and the Robot sent version 4",
         ),
     ],
 )
@@ -447,19 +447,6 @@ async def test_a_rejected_payload_gives_payload_rejected_logged_with_reparos_tex
     ]
     assert len(errors) == 1
     assert content in errors[0].getMessage()
-
-
-async def test_reparo_pings_are_ignored(
-    context: BrowserContext, site: FixtureServer
-) -> None:
-    _ = site.page("/page", PAGE)
-
-    result, reparo = await recover_with(
-        context, [SendRaw({"type": "ping"}), SendRaw({"type": "ping"}), Fail("no")]
-    )
-
-    assert result.outcome == "recovery_failed"
-    assert reparo.replies == []
 
 
 async def test_a_rejected_robot_key_ends_the_run_local_at_once(

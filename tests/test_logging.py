@@ -154,15 +154,15 @@ def form_process(*, fail_on: Literal["click", "fill"]) -> Process:
 
 
 RECOVERED: list[Step] = [
-    Act("left_single", Locate("#note")),
-    Act("type", content=RECOVERY_TYPED_TEXT),
-    Act("left_single", Locate("#menu")),
-    Act("left_single", Locate("#approve")),
+    Act("click", point=Locate("#note")),
+    Act("type_text", content=RECOVERY_TYPED_TEXT),
+    Act("click", point=Locate("#menu")),
+    Act("click", point=Locate("#approve")),
     Continue("read_status", [], variables={"customer": CONTINUED_VALUE}),
 ]
 FAILED: list[Step] = [
-    Act("type", content=RECOVERY_TYPED_TEXT),
-    Act("left_single", [5000, 5000]),  # off the page: a failed action
+    Act("type_text", content=RECOVERY_TYPED_TEXT),
+    Act("hotkey", key="nosuchkey"),  # a failed action
     Fail("no idea"),
 ]
 

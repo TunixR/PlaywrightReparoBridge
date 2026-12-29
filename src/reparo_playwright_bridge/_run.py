@@ -123,9 +123,11 @@ async def _recovery_handler(
         handler = RecoveryHandler(modalities)
     except ValueError as exc:
         raise _LocalFailure(f"Modalities not usable: {exc}") from exc
-    if not handler.usable:
+    if not handler.definitions:
         loaded = ", ".join(m.name for m in modalities) or "none"
-        raise _LocalFailure(f"no usable Modality is loaded (loaded: {loaded})")
+        raise _LocalFailure(
+            f"no loaded Modality defines a Recovery action (loaded: {loaded})"
+        )
     if handler.needs_fixed_viewport:
         try:
             page = await active_page(context)
@@ -461,7 +463,7 @@ class _Run:
             self._ui_log,
             errored,
             snapshot,
-            self.handler.capabilities,
+            self.handler.definitions,
         )
         answer = await recover(
             self.settings,

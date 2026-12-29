@@ -19,10 +19,14 @@ map's frontier.
   Playwright terms and never contradicts it.
 - Decisions: [`docs/adr/`](docs/adr/) for decisions that bind only this repo; home's `docs/adr/`
   for those that bind more than one.
-- The robot contract: the backend's `ARCHITECTURE.md` "Robot protocol"
-  (https://github.com/TunixR/Reparo, target branch `develop`; wire code in `routers/recovery.py`
-  and `templates/recovery_payload.py`; its Reference client in `scripts/recovery_ws_client/`).
-  Public overview at https://reparo.tunixr.com.
+- The robot contract: this repo speaks version 4. Until the cutover its reference is "Robot contract
+  version 4" in [ReparoHome#128](https://github.com/TunixR/ReparoHome/issues/128), with the reasons
+  in home's ADR 0006, and the backend that speaks it is
+  [ReparoRust](https://github.com/TunixR/ReparoRust), target branch `develop`. The Python backend
+  (https://github.com/TunixR/Reparo) speaks version 3, as this repo's `contract-3` tag does.
+  FakeReparo's `input_schema.json` is a verbatim copy of ReparoRust's
+  `src/gui_agent/input_schema.json`: copy it again when that one changes. Public overview at
+  https://reparo.tunixr.com.
 
 ## Skills
 
@@ -49,7 +53,7 @@ The scopes below are the whole list; the checker reads it from this section.
 - `run`: the engine and what an Event records: `_run.py`, `_recording.py`, `_logged_calls.py`,
   `_state_reads.py`, `_classify.py`, `_checks.py`, `_continuation.py`, `_result.py`
 - `recovery`: the Recovery and the wire: `_recovery.py`, `_protocol.py`, `_payload.py`,
-  `_report.py`, `_modality.py`, `_vision.py`, `_dom.py`, `_jpeg.py`, `_keys.py`
+  `_report.py`, `_modality.py`, `_vision.py`, `_dom.py`, `_keys.py`
 - `model`: the Process model export: `_model_export.py`
 - `settings`: `ReparoSettings`: `_settings.py`
 - `logging`: the logger tree and log safety: `_log.py`

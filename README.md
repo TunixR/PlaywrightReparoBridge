@@ -5,8 +5,7 @@ as a **Process** of Tasks grouped into Activities, and `run()` runs it on your P
 `BrowserContext`; each time the run performs a Task is one **Event**. When the application's UI
 doesn't behave as the Process expects, the bridge hands the failure to Reparo as one **Recovery**:
 Reparo sees the browser through screenshots and acts on it, then names the Task the run should
-continue from. The run resumes there. The bridge speaks contract version 3 of Reparo's robot
-contract.
+continue from. The run resumes there. The bridge speaks version 4 of Reparo's robot contract.
 
 Vocabulary (Process, Task, Event, Activity, Variables, UI log, Recovery, Continuation, Completion
 check) is defined in Reparo's shared glossary, in the private
@@ -16,6 +15,7 @@ check) is defined in Reparo's shared glossary, in the private
 - [Install](#install)
 - [Authoring a Process](#authoring-a-process)
 - [Running it](#running-it)
+- [What Reparo sees and does](#what-reparo-sees-and-does)
 - [ReparoSettings](#reparosettings)
 - [Outcomes](#outcomes)
 - [Logging](#logging)
@@ -132,8 +132,7 @@ The rules that matter:
 - **Activities** (`p.activity(name, recoverable=True, recovery_task=None)`) group Tasks into
   business steps for the UI log. Every Task belongs to exactly one Activity, and Activities
   don't nest. `recovery_task` is a recovery task you supply for failures in that Activity:
-  experimental, and Reparo may ignore it on a recovery connection. Without one, the Activity's
-  name is sent, since an eval needs one.
+  experimental, and Reparo ignores it for now.
 - **Control flow** belongs to the bridge, so it can resume anywhere:
   `p.for_each(id, over=<list Variable>, as_=<item Variable>)`, and
   `p.if_(id, cond, label=)` / `p.elif_(cond, label=)` / `p.else_()`. Conditions are pure
@@ -194,13 +193,41 @@ asyncio.run(main())
 - `variables` are the starting Variables. Every input declared with `Process(..., variables=...)`
   must be present with its declared type, or the run ends `local` before touching the page.
 - `modalities` (default `(VisionModality(),)`) are the ways Reparo may see and act on the browser,
-  most preferred first. `DomModality` stands for a future DOM-based Modality; constructing it raises
-  `NotImplementedError` for now.
+  most preferred first; see [What Reparo sees and does](#what-reparo-sees-and-does).
 - `run()` never raises for a failed run: it returns a `RunResult`.
 
 A run makes **at most one Recovery**. A UI failure after the Continuation, a Process bug (any other
 exception, including a plain `assert`) and an Infrastructure failure (the browser or a service went
 away) all end the run locally and are never sent to Reparo.
+
+## What Reparo sees and does
+
+In version 4 of the robot contract, each robot tells Reparo which Recovery actions it can perform.
+The bridge needs a Reparo that speaks version 4: any other refuses the payload.
+
+`VisionModality` shows Reparo screenshots and defines ten actions: `click`, `double_click`,
+`right_click`, `hover`, `type_text`, `hotkey`, `key_down`, `key_up`, `scroll` and `drag`. Reparo aims
+them at pixels of the last screenshot.
+
+Before each screenshot the bridge waits 1 s, so the last action can take effect. It then captures the
+page every 250 ms and answers once two captures in a row match. A page that never settles is shown as
+it is, within 5 s of the request.
+If a screenshot fails, Reparo gets the reason as text.
+
+A Modality of your own is a class with a `name`, its `recovery_actions`, `observe(page)` and
+`act(page, name, inputs)`; see
+[`_modality.py`](src/reparo_playwright_bridge/_modality.py). With several loaded:
+
+- their actions make one list, and Reparo's requests are matched to it by name, so **action names must
+  be unique**: a run with the same name twice ends `local` before touching the page;
+- an Observation holds every Modality's text and one image, from the first Modality that has one, and
+  Reparo aims every action at that image.
+
+`DomModality` stands for a future DOM-based Modality; constructing it raises `NotImplementedError`.
+
+**Evals.** Contract version 4 has none. To evaluate a GUI agent, use the last version 3 commit, tagged
+[`contract-3`](https://github.com/TunixR/PlaywrightReparoBridge/tree/contract-3), against a Reparo that
+speaks version 3.
 
 ## ReparoSettings
 
@@ -211,10 +238,9 @@ A frozen pydantic model, built once and reused across runs.
 | `base_url` | required | Reparo's `http(s)://` base URL |
 | `robot_key` | `REPARO_ROBOT_KEY` | The robot's key, held as a `SecretStr`: never shown, logged or put on `RunResult`. Construction fails with neither the argument nor the variable |
 | `model_format` | `"bpmn"` | How the Process model is sent: `"bpmn"` (BPMN 2.0) or `"compact"` |
-| `silence_timeout` | 2 min | How long Reparo may stay silent during a Recovery before the bridge gives up |
+| `silence_timeout` | 2 min | How long Reparo may leave the bridge's WebSocket Pings unanswered before the bridge gives up. A Reparo that thinks for long still answers them |
 | `recovery_deadline` | 10 min | The longest a whole Recovery may take |
 | `connect_attempts` | 3 | Attempts to open Reparo's WebSocket, with backoff between them |
-| `eval_agent_id` | `None` | A GUI agent's id (UUID). When set, the failure goes to Reparo's eval endpoint (`/evals/recovery/ws`) with the id as `X-AGENT-ID`, so that agent is evaluated against it. The eval reads the payload's `recovery_task` (the failing Activity's, else its name). An unknown agent id ends the run `local`, like a rejected robot key |
 
 ## Outcomes
 
@@ -257,10 +283,8 @@ length), Variable values (only their names) and the full payload are never logge
 ## Testing with FakeReparo
 
 `reparo_playwright_bridge.testing.FakeReparo` (needs the `[fake]` extra) is a Reparo on localhost
-that plays a hand-written Recovery script against your real browser. It checks every payload
-against Reparo's schema (contract version 3) and every screenshot reply, and records what happened.
-With `ReparoSettings(..., eval_agent_id=reparo.agent_id)` it is reached on the eval endpoint
-instead; it accepts only that agent id, as it does the robot key, and plays the same script.
+that plays a hand-written Recovery script against your real browser. It refuses the payloads Reparo
+refuses (contract version 4), checks every Observation, and records what happened.
 
 ```python
 from reparo_playwright_bridge import ReparoSettings, run
@@ -269,8 +293,8 @@ from reparo_playwright_bridge.testing import Act, Continue, FakeReparo, Locate
 
 async def test_a_moved_approve_button_is_recovered(context) -> None:
     script = [
-        Act("left_single", Locate("#actions-menu")),  # click the centre of the element
-        Act("left_single", Locate("#approve")),
+        Act("click", point=Locate("#actions-menu")),  # click the centre of the element
+        Act("click", point=Locate("#approve")),
         Continue("read_status", []),  # resume at Task read_status, no loop pass
     ]
     async with FakeReparo(script, context=context) as reparo:
@@ -285,11 +309,12 @@ async def test_a_moved_approve_button_is_recovered(context) -> None:
     assert reparo.reports[0].body == {"success": True}
 ```
 
-`Locate` needs `context=`; nothing else in `run()` changes for the fake. The other script steps and
-what `reparo` records are in the [`fake-reparo` README](packages/fake-reparo/README.md): FakeReparo
-is a package of its own, in [`packages/fake-reparo`](packages/fake-reparo), that any Bridge can test
-against without Playwright. `reparo_playwright_bridge.testing` re-exports it and adds `Locate` and
-the viewport size check.
+`Act` names one of the bridge's Recovery actions and gives its inputs. `Locate` needs `context=`;
+nothing else in `run()` changes for the fake. The other script steps and what `reparo` records are
+in the [`fake-reparo` README](packages/fake-reparo/README.md): FakeReparo is a package of its own,
+in [`packages/fake-reparo`](packages/fake-reparo), that any Bridge can test against without
+Playwright. `reparo_playwright_bridge.testing` re-exports it and adds `Locate` and the viewport size
+check.
 
 ## The spending-approval example
 
@@ -304,13 +329,10 @@ uv run python -m examples.spending_approval --ui changed --reparo fake          
 uv run python -m examples.spending_approval --ui changed --reparo fake --case full -v --headed
 REPARO_ROBOT_KEY=… uv run python -m examples.spending_approval --ui changed --reparo real \
     --reparo-base-url https://reparo.example.com
-REPARO_ROBOT_KEY=… uv run python -m examples.spending_approval --ui changed --reparo real \
-    --reparo-base-url http://localhost:8000 --eval-agent-id <gui-agent-uuid>   # an eval
 ```
 
-The `real` runs need a Reparo and a robot key. To run one locally, follow the
-[Reparo Quickstart](https://github.com/TunixR/Reparo/tree/develop#quickstart) on its `develop` branch, which speaks this contract: it starts Reparo on
-`http://localhost:8000`, seeds the default agents, and creates the key with `POST /keys`. A
+The `real` runs need a robot key and a Reparo that speaks contract version 4, which is
+[ReparoRust](https://github.com/TunixR/ReparoRust); the Python backend refuses this bridge's payload. A
 Recovery's outcome depends on the LLM, so `recovery_failed` can happen even when the setup is
 correct; check `str(result)` and Reparo's traces.
 

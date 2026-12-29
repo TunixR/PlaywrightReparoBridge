@@ -19,36 +19,27 @@ from websockets.exceptions import ConnectionClosed, InvalidHandshake, InvalidSta
 from reparo_playwright_bridge._classify import FailureKind
 from reparo_playwright_bridge._context import latest_open_page
 from reparo_playwright_bridge._log import recovery_log
+from reparo_playwright_bridge._modality import Observation
 from reparo_playwright_bridge._payload import Payload
-from reparo_playwright_bridge._recovery import (
-    VISION,
-    RecoveryHandler,
-    RecoverySession,
-    Reply,
-)
+from reparo_playwright_bridge._recovery import RecoveryHandler, RecoverySession
 from reparo_playwright_bridge._result import FailedOutcome, FailureType
 from reparo_playwright_bridge._settings import ReparoSettings
 
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
-AGENT_ID_HEADER = "X-AGENT-ID"
-"""The GUI agent an eval runs against (`ReparoSettings.eval_agent_id`)."""
 INVALID_RECOVERY_PAYLOAD = "INVALID_RECOVERY_PAYLOAD"
 UNSUPPORTED_CONTRACT_VERSION = "UNSUPPORTED_CONTRACT_VERSION"
 """Reparo speaks another Contract version; its content names both versions."""
-EVAL_VALIDATION_ERROR = "VALIDATION_ERROR"
-"""The eval endpoint's code for a payload or recovery task it can't use."""
-_PAYLOAD_REJECTED_CODES = (
-    INVALID_RECOVERY_PAYLOAD,
-    UNSUPPORTED_CONTRACT_VERSION,
-    EVAL_VALIDATION_ERROR,
-)
+_PAYLOAD_REJECTED_CODES = (INVALID_RECOVERY_PAYLOAD, UNSUPPORTED_CONTRACT_VERSION)
 REJECTED_KEY_STATUS = 403
-"""Reparo refuses a Robot key or agent id with HTTP 403 on the handshake, before accepting."""
+"""Reparo refuses a Robot key with HTTP 403 on the handshake, before accepting."""
 CONNECT_BACKOFF = (1.0, 2.0, 4.0)
 """Seconds before each retry; later retries keep the last value."""
+CLOSE_TIMEOUT = 2.0
+"""Seconds to wait for Reparo's side of a close, which a Reparo that went silent never sends."""
+KEEPALIVE_LOST = "keepalive ping timeout"
+"""The close reason websockets gives when Reparo leaves a Ping unanswered."""
 
 # Error codes of the robot-side `abort`, sent whenever the bridge ends a Recovery itself.
-SILENCE_TIMEOUT = "RecoverySilenceTimeout"
 DEADLINE_EXCEEDED = "RecoveryDeadlineExceeded"
 ENVIRONMENT_FAILURE = "EnvironmentFailure"
 """Sent on an Infrastructure failure; the code keeps its older name (GLOSSARY.md)."""
@@ -94,11 +85,8 @@ class Ended:
         return cls("recovery_unavailable", failure_type, reason)
 
     @classmethod
-    def key_rejected(cls, how: str, settings: ReparoSettings) -> Self:
-        what = (
-            "robot key" if settings.eval_agent_id is None else "robot key or agent id"
-        )
-        return cls("local", "local", f"Reparo rejected the {what} ({how})")
+    def key_rejected(cls, how: str) -> Self:
+        return cls("local", "local", f"Reparo rejected the robot key ({how})")
 
     @classmethod
     def infrastructure(cls, reason: str) -> Self:
@@ -115,9 +103,6 @@ async def recover(
     recovery: str,
 ) -> Done | Ended:
     """Connect, send `payload`, and serve Reparo until it ends the Recovery.
-
-    With `settings.eval_agent_id`, this is an eval: the payload goes to the eval endpoint, and
-    Reparo's `eval_result` stands in for `done`.
 
     Connecting is retried; once the payload is sent the bridge never reconnects, so a reconnect
     can never start a second Recovery. `handler` serves Reparo's Observations and Recovery
@@ -143,19 +128,24 @@ async def recover(
                     payload.variable_count,
                     extra=dict(extra),
                 )
-                if settings.eval_agent_id is not None:
-                    recovery_log.info(
-                        "evaluating GUI agent %s",
-                        settings.eval_agent_id,
-                        extra=dict(extra),
-                    )
-                timer = _Timer(settings.silence_timeout, settings.recovery_deadline)
                 session = handler.recovering(context, extra)
-                return await _serve(ws, timer, watch, session, recovery, extra)
-            except ConnectionClosed:
-                return Ended.unavailable(
-                    "Reparo closed the connection before ending the Recovery"
-                )
+                deadline = settings.recovery_deadline
+                return await _serve(ws, deadline, watch, session, recovery, extra)
+            except ConnectionClosed as exc:
+                return _connection_lost(exc, settings.silence_timeout, extra)
+
+
+def _connection_lost(
+    exc: ConnectionClosed, silence: timedelta, extra: Mapping[str, object]
+) -> Ended:
+    """Why the connection closed with no `done`: Reparo closed it, or stopped answering Pings."""
+    if exc.sent is None or exc.sent.reason != KEEPALIVE_LOST:
+        return Ended.unavailable(
+            "Reparo closed the connection before ending the Recovery"
+        )
+    reason = f"Reparo was silent for {_seconds(silence)}"
+    recovery_log.warning("%s; ending the Recovery", reason, extra=dict(extra))
+    return Ended.unavailable(reason, "timeout")
 
 
 async def _connect(
@@ -163,11 +153,11 @@ async def _connect(
 ) -> ClientConnection | Ended:
     """Open the recovery WebSocket in up to `connect_attempts` attempts.
 
-    A rejected robot key (or agent id) is never retried.
+    A rejected robot key is never retried. The connection answers Reparo's Pings and sends its own:
+    after `silence_timeout` with no Pong it closes, whatever the Recovery is doing.
     """
+    half_silence = settings.silence_timeout.total_seconds() / 2
     headers = {ROBOT_KEY_HEADER: settings.robot_key.get_secret_value()}
-    if settings.eval_agent_id is not None:
-        headers[AGENT_ID_HEADER] = str(settings.eval_agent_id)
     attempts = settings.connect_attempts
     for attempt in range(1, attempts + 1):
         recovery_log.debug(
@@ -175,12 +165,17 @@ async def _connect(
         )
         try:
             return await connect(
-                settings.websocket_url, additional_headers=headers, logger=_SILENT
+                settings.websocket_url,
+                additional_headers=headers,
+                logger=_SILENT,
+                ping_interval=half_silence,
+                ping_timeout=half_silence,
+                close_timeout=CLOSE_TIMEOUT,
             )
         except InvalidStatus as exc:
             status = exc.response.status_code
             if status == REJECTED_KEY_STATUS:
-                return Ended.key_rejected(f"HTTP {REJECTED_KEY_STATUS}", settings)
+                return Ended.key_rejected(f"HTTP {REJECTED_KEY_STATUS}")
             why = f"HTTP {status}"
         except (OSError, InvalidHandshake, TimeoutError) as exc:
             why = type(exc).__name__
@@ -197,34 +192,6 @@ async def _connect(
         )
         await asyncio.sleep(backoff)
     raise AssertionError("connect_attempts is at least 1")  # pragma: no cover
-
-
-class _Timer:
-    """The silence timeout and the Recovery deadline, both started when the payload is sent."""
-
-    def __init__(self, silence: timedelta, deadline: timedelta) -> None:
-        self._silence: timedelta = silence
-        self._deadline: timedelta = deadline
-        self._ends_at: float = time.monotonic() + deadline.total_seconds()
-
-        self._deadline_first: bool = False
-        """Whether the last wait was cut short by the deadline rather than the silence timeout."""
-
-    def wait(self) -> float:
-        """How long to wait for the next message before one of the timers runs out."""
-        left = self._ends_at - time.monotonic()
-        self._deadline_first = left <= self._silence.total_seconds()
-        return min(self._silence.total_seconds(), left)
-
-    def expired(self) -> tuple[str, str]:
-        """The abort code and description for the timer that ran out on the last wait."""
-        # Decided by the wait's bound, not the clock: a wait can wake a little early.
-        if self._deadline_first:
-            return (
-                DEADLINE_EXCEEDED,
-                f"the Recovery deadline of {_seconds(self._deadline)} passed",
-            )
-        return SILENCE_TIMEOUT, f"Reparo was silent for {_seconds(self._silence)}"
 
 
 def _seconds(span: timedelta) -> str:
@@ -303,15 +270,15 @@ def _infrastructure_failure(
 
 
 async def _next_frame(
-    ws: ClientConnection, timer: _Timer, watch: _BrowserWatch
+    ws: ClientConnection, seconds: float, watch: _BrowserWatch
 ) -> str | bytes | None:
-    """Reparo's next frame, or None when a timer ran out or the browser went away first."""
+    """Reparo's next frame, or None when `seconds` passed or the browser went away first."""
     receiving = asyncio.ensure_future(ws.recv())
     losing = asyncio.ensure_future(watch.lost.wait())
     try:
         _ = await asyncio.wait(
             {receiving, losing},
-            timeout=timer.wait(),
+            timeout=seconds,
             return_when=asyncio.FIRST_COMPLETED,
         )
     finally:
@@ -326,24 +293,26 @@ async def _next_frame(
 
 async def _serve(
     ws: ClientConnection,
-    timer: _Timer,
+    deadline: timedelta,
     watch: _BrowserWatch,
     session: RecoverySession,
     recovery: str,
     extra: Mapping[str, object],
 ) -> Done | Ended:
+    """Answer Reparo until it ends the Recovery, `deadline` passes or the browser goes away."""
+    ends_at = time.monotonic() + deadline.total_seconds()
     while True:
-        frame = await _next_frame(ws, timer, watch)
+        frame = await _next_frame(ws, ends_at - time.monotonic(), watch)
         if watch.lost.is_set():
             ended = _infrastructure_failure(watch, recovery, extra)
             await _abort(ws, ENVIRONMENT_FAILURE, ended.reason, extra)
             return ended
         if frame is None:
-            code, description = timer.expired()
+            description = f"the Recovery deadline of {_seconds(deadline)} passed"
             recovery_log.warning(
                 "%s; ending the Recovery", description, extra=dict(extra)
             )
-            await _abort(ws, code, description, extra)
+            await _abort(ws, DEADLINE_EXCEEDED, description, extra)
             return Ended.unavailable(description, "timeout")
         handled = await _handle(ws, session, _decode(frame), extra)
         if handled is not None:
@@ -353,27 +322,21 @@ async def _serve(
 async def _handle(
     ws: ClientConnection,
     session: RecoverySession,
-    message: dict[str, object] | None,
+    message: dict[str, object],
     extra: Mapping[str, object],
 ) -> Done | Ended | None:
     """Answer one message from Reparo; a `Done` or `Ended` when it ends the Recovery."""
-    kind = message.get("type") if message is not None else None
+    kind = message.get("type")
     match kind:
-        case "ping":
-            pass
-        case "screenshot":
-            await _send_reply(ws, await session.observe(VISION))
         case "observe":
-            modality = (message or {}).get("modality", VISION)
-            await _send_reply(ws, await session.observe(str(modality)))
+            await _send_observation(ws, await session.observe())
         case "action":
-            await _send_reply(ws, await session.act((message or {}).get("content")))
+            reply = await session.act(message.get("content"))
+            await ws.send(json.dumps(reply))
         case "done":
-            return _done(message or {}, "id")
-        case "eval_result":
-            return _done(message or {}, "exception_id")
+            return _done(message)
         case "error":
-            return _error(message or {}, extra)
+            return _error(message, extra)
         case _:
             shown = kind if isinstance(kind, str) else "<unparseable>"
             recovery_log.warning(
@@ -389,8 +352,13 @@ async def _handle(
     return None
 
 
-async def _send_reply(ws: ClientConnection, reply: Reply) -> None:
-    await ws.send(reply if isinstance(reply, bytes) else json.dumps(reply))
+async def _send_observation(ws: ClientConnection, observation: Observation) -> None:
+    """A JSON frame, then the image, if there is one, in a binary frame."""
+    image = observation.image
+    announced = None if image is None else {"media_type": image.media_type}
+    await ws.send(json.dumps({"text": observation.text, "image": announced}))
+    if image is not None:
+        await ws.send(image.data)
 
 
 async def _abort(
@@ -405,19 +373,19 @@ async def _abort(
     recovery_log.warning("abort sent: %s", code, extra=dict(extra))
 
 
-def _decode(frame: str | bytes) -> dict[str, object] | None:
+def _decode(frame: str | bytes) -> dict[str, object]:
+    """A message's fields; none for a frame that isn't a JSON object."""
     if not isinstance(frame, str):
-        return None
+        return {}
     try:
         message = cast(object, json.loads(frame))
     except json.JSONDecodeError:
-        return None
-    return cast("dict[str, object]", message) if isinstance(message, dict) else None
+        return {}
+    return cast("dict[str, object]", message) if isinstance(message, dict) else {}
 
 
-def _done(message: dict[str, object], id_field: str) -> Done | Ended:
-    """A `done` (Recovery id in `id`) or an `eval_result` (in `exception_id`)."""
-    recovery_id = message.get(id_field)
+def _done(message: dict[str, object]) -> Done | Ended:
+    recovery_id = message.get("id")
     try:
         content = ContinuationContent.model_validate(message.get("content"))
     except ValidationError:

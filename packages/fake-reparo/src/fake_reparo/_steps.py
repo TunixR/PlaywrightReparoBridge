@@ -2,45 +2,40 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 
 
 class DeferredPoint:
-    """A point target found just before its action is sent, by `FakeReparo.locate`.
+    """A Point found just before its action is sent, by `FakeReparo.locate`.
 
     The base for a Bridge's own targets, which name something on the screen. It stands in for the
-    coordinates Reparo reads off a screenshot.
+    Point Reparo reads off an image.
     """
-
-
-type Target = DeferredPoint | Sequence[float]
 
 
 @dataclass(frozen=True)
 class Observe:
-    """Ask for one more screenshot, as Reparo does before deciding an action."""
+    """Ask for one Observation, as Reparo does before deciding an action."""
 
 
 @dataclass(frozen=True, init=False)
 class Act:
-    """A screenshot request, then an `action` frame.
+    """An `observe`, then one of the Robot's Recovery actions.
 
-    `target` (a literal `[x, y]` or a `DeferredPoint`) becomes the action's `start_box`; `None` sends
-    no target, as for `type`, `hotkey` or `wait`. Other `inputs` go into `action_inputs` as-is,
-    except that a `DeferredPoint` among them (as `end_box`, say) is located too.
+    `inputs` are the action's own, named as the Robot's definition names them. A Point is a literal
+    `{"x": 640, "y": 360}` or a `DeferredPoint`, wherever it stands in the inputs.
+
+    An action the Robot doesn't define, or inputs its definition doesn't allow, break the script,
+    since Reparo never sends either. `SendRaw` sends any action unchecked.
     """
 
     action_type: str
-    target: Target | None
     inputs: Mapping[str, object]
 
-    def __init__(
-        self, action_type: str, target: Target | None = None, **inputs: object
-    ) -> None:
+    def __init__(self, action_type: str, /, **inputs: object) -> None:
         object.__setattr__(self, "action_type", action_type)
-        object.__setattr__(self, "target", target)
         object.__setattr__(self, "inputs", MappingProxyType(dict(inputs)))
 
 
@@ -69,10 +64,9 @@ class Fail:
 
 @dataclass(frozen=True)
 class SendError:
-    """End the Recovery: an `error` frame with `code`, then close.
+    """End the Recovery: an `error` frame with `code`, then close with `code` as the reason.
 
-    The close code is 1003 when `code` is one Reparo sends on rejecting the payload, as Reparo
-    does, else 1000.
+    As Reparo does, the close is 1003 for the two codes that reject a payload, else 1011.
     """
 
     code: str
@@ -88,7 +82,18 @@ class SendRaw:
 
 @dataclass(frozen=True)
 class Silence:
-    """Send nothing for `seconds` (the keep-alive `ping`s go on)."""
+    """Send no message for `seconds`. The Pings go on, so the Robot sees a Reparo that is busy."""
+
+    seconds: float
+
+
+@dataclass(frozen=True)
+class Freeze:
+    """Go dead for `seconds`: no message, no Ping, and no Pong to the Robot's own Pings.
+
+    The Robot's frames are held and read at the end. The connection stays open, so a Robot learns
+    of it only by missing the Pongs. If the Robot drops the connection, the Recovery ends there.
+    """
 
     seconds: float
 
@@ -98,6 +103,8 @@ class Close:
     """End the Recovery: close the socket without a `done`."""
 
 
-type Step = Observe | Act | Continue | Fail | SendError | SendRaw | Silence | Close
+type Step = (
+    Observe | Act | Continue | Fail | SendError | SendRaw | Silence | Freeze | Close
+)
 
 TERMINAL_STEPS = (Continue, Fail, SendError, Close)

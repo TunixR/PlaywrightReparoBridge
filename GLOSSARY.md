@@ -4,7 +4,7 @@
 [`GLOSSARY.md`](https://github.com/TunixR/ReparoHome/blob/main/GLOSSARY.md)** (private;
 `../ReparoHome/GLOSSARY.md` in a local clone): Process, Process name, Task, Task id, Secret Task,
 Event, Event id, Activity, Variables, Process model, UI log, Completion check, Run outcome,
-Modality, Observation, Recovery action, Text targeting, the kinds of Failure, Recovery, Recovery id,
+Modality, Observation, Recovery action, Recovery action definition, the kinds of Failure, Recovery, Recovery id,
 Errored activity, Recovery task, Continuation. They bind this repo. This file adds only what is
 particular to Playwright and this Bridge, and contradicts nothing there.
 
@@ -74,9 +74,8 @@ supports; today that is UI failures, one Recovery per run, before any Continuati
 Activity (`p.activity(..., recovery_task=...)`): experimental, Reparo may ignore it.
 
 **Vision Modality** (`VisionModality`): The Modality this Bridge offers: JPEG screenshots of the
-Active page, Recovery actions aimed at viewport coordinates, which is why the viewport must be
-fixed. Text targeting is not offered (`ocr: false`). `DomModality` names the DOM Modality but is
-not available.
+Active page, and ten Recovery actions aimed at pixels of the last one, which is why the viewport
+must be fixed. `DomModality` names the DOM Modality but is not available.
 
 **Failed outcomes**: The Bridge splits home's "failed before its end" Run outcome by when the run
 failed: `local` (before any Recovery, not handed over), `recovery_failed`, `recovery_unavailable`

@@ -1,4 +1,4 @@
-"""A copy of Reparo's `RecoveryPayload` (backend `templates/recovery_payload.py`), kept in step by hand."""
+"""The payload Reparo accepts, at contract version 4, kept in step with its backend by hand."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 def _required_id(value: object) -> str:
-    if isinstance(value, int):
+    if type(value) is int:  # not a bool, which is an int in Python alone
         return str(value)
     if isinstance(value, str):
         if not value.strip():
@@ -21,7 +21,7 @@ def _required_id(value: object) -> str:
 def _optional_id(value: object) -> str | None:
     if value is None:
         return None
-    if isinstance(value, int):
+    if type(value) is int:
         return str(value)
     if isinstance(value, str):
         return value if value.strip() else None
@@ -82,29 +82,17 @@ class RecoveryErroredAct(_EventFields):
     error_description: str
 
 
-class RecoveryCapabilities(_Strict):
-    """The robot's Modalities, most preferred first, and whether it offers Text targeting (`ocr`).
+class RecoveryActionDefinition(_Strict):
+    """One Recovery action the Robot can perform; `unusable_definition` checks the rest of its rules."""
 
-    `details` has settings per Modality (e.g. `{"dom": {"selector_syntax": "css"}}`).
-    """
-
-    modalities: list[Literal["vision", "dom", "a11y"]] = Field(
-        default_factory=lambda: ["vision"], min_length=1
-    )
-    ocr: bool = False
-    details: dict[str, dict[str, object]] = Field(default_factory=dict)
-
-    @field_validator("modalities")
-    @classmethod
-    def _no_duplicates(cls, value: list[str]) -> list[str]:
-        if len(set(value)) != len(value):
-            raise ValueError("modalities must not repeat")
-        return value
+    name: str
+    description: str
+    input_schema: object
 
 
-type ContractVersion = Literal[3]
+type ContractVersion = Literal[4]
 
-CONTRACT_VERSION: Final[ContractVersion] = 3
+CONTRACT_VERSION: Final[ContractVersion] = 4
 """The one Contract version Reparo speaks, checked before the rest of the payload."""
 
 
@@ -118,7 +106,7 @@ class RecoveryPayload(_Strict):
     errored_act: RecoveryErroredAct
     model: str
     recovery_task: str | None = None
-    capabilities: RecoveryCapabilities = Field(default_factory=RecoveryCapabilities)
+    recovery_actions: list[RecoveryActionDefinition]
 
     @field_validator("model")
     @classmethod
