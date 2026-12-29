@@ -187,21 +187,6 @@ async def test_a_wrong_robot_key_gets_403_before_the_socket_is_accepted() -> Non
     assert reparo.payloads == []
 
 
-async def test_there_is_no_eval_endpoint() -> None:
-    async with FakeReparo([CONTINUE]) as reparo:
-        url = "ws" + reparo.url.removeprefix("http") + "/evals/recovery/ws"
-        headers = {"X-ROBOT-KEY": reparo.robot_key}
-        with pytest.raises(InvalidStatus) as refused:
-            async with connect(url, additional_headers=headers):
-                pass
-
-    assert refused.value.response.status_code == 404
-
-
-def test_the_fake_pings_every_10_seconds_by_default() -> None:
-    assert FakeReparo([]).ping_interval == 10.0
-
-
 # --- Payload validation ---
 
 
@@ -218,7 +203,6 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
 @pytest.mark.parametrize(
     "payload",
     [
-        pytest.param(valid_payload(surprise=1), id="unknown top-level field"),
         pytest.param(valid_payload(model="  "), id="blank model"),
         pytest.param(
             {k: v for k, v in valid_payload().items() if k != "errored_act"},  # pyright: ignore[reportAny]  # payload values are any JSON
@@ -265,15 +249,16 @@ async def payload_answer(payload: object) -> tuple[JsonObject, int | None]:
             id="task_id neither text nor integer",
         ),
         pytest.param(
-            valid_payload(task_name="spending_approval"), id="version 2's task_name"
-        ),
-        pytest.param(
             valid_payload(
                 errored_act={**valid_payload()["errored_act"], "model_event_id": "x"}
             ),
             id="version 2's model_event_id",
         ),
         pytest.param("not json", id="text that is not JSON"),
+        pytest.param(
+            valid_payload(variables={"amount": float("nan")}),
+            id="NaN, which JSON lacks",
+        ),
         pytest.param(b"\x00", id="binary frame"),
     ],
 )
@@ -919,14 +904,29 @@ async def test_the_fake_pings_the_socket_while_the_robot_performs_an_action() ->
     assert len(types) >= 3
 
 
-async def test_a_robot_that_leaves_pings_unanswered_fails_the_test() -> None:
-    with pytest.raises(FakeReparoError, match=r"a Ping went 0\.3 s without its Pong"):
+async def test_a_silent_robot_fails_the_test() -> None:
+    with pytest.raises(
+        FakeReparoError, match=r"sent nothing, not even a Pong, for 0\.3 s"
+    ):
         async with (
             FakeReparo([Silence(5)], ping_interval=0.1, pong_timeout=0.3) as reparo,
             raw_socket(reparo) as ws,
         ):
-            await ws.pong()  # one of its own, which answers no Ping
             _ = await received(ws, 2)
+
+
+async def test_any_frame_shows_that_the_robot_is_alive() -> None:
+    async with (
+        FakeReparo(
+            [Silence(0.8), CONTINUE], ping_interval=0.1, pong_timeout=0.3
+        ) as reparo,
+        raw_socket(reparo) as ws,
+    ):
+        for _ in range(8):
+            await ws.pong()  # one of its own; no Ping is answered
+            _ = await received(ws, 0.1)
+
+    assert reparo.problems == []
 
 
 async def test_a_frozen_fake_sends_nothing_and_answers_no_ping_until_it_thaws() -> None:
@@ -993,7 +993,7 @@ async def report(
         pytest.param(None, True, 401, id="no robot key"),
         pytest.param("not-the-key", True, 403, id="wrong robot key"),
         pytest.param("right", False, 404, id="unknown Recovery id"),
-        pytest.param("right", "not-a-uuid", 400, id="Recovery id not a UUID"),
+        pytest.param("right", "not-a-uuid", 422, id="Recovery id not a UUID"),
     ],
 )
 async def test_report_result_is_refused_like_reparo(

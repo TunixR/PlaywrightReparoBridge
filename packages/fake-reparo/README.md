@@ -59,7 +59,7 @@ The rest goes to `reparo.problems`, ends the Recovery with `INTERNAL_ERROR` and 
 - **An Observation** must come within 60 s: a JSON frame `{"text", "image"}` with at least one of the
   two, then one binary JPEG or PNG if it announces an image, at `expected_size` if given.
 - **The Pings.** FakeReparo sends a WebSocket Ping every `ping_interval` seconds (10), while the robot
-  observes or performs an action too. Each needs its Pong within `pong_timeout` seconds (60). There is
+  observes or performs an action too. A robot that sends nothing for `pong_timeout` seconds (60), Pongs included, is lost. There is
   no JSON `ping`.
 - **An `abort`** needs an `error_code` of 255 characters at most and an `error_description` of 4096.
 - **The script.** An `Act` the robot doesn't define, with inputs its definition doesn't allow, or with a

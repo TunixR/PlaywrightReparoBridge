@@ -13,7 +13,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from math import floor
 from types import TracebackType
-from typing import Any, NamedTuple, Self, cast
+from typing import Any, NamedTuple, Never, Self, cast
 
 from aiohttp import web
 from pydantic import ValidationError
@@ -44,7 +44,7 @@ log.addHandler(logging.NullHandler())
 ROBOT_KEY_HEADER = "X-ROBOT-KEY"
 PING_INTERVAL = 10.0
 PONG_TIMEOUT = 60.0
-"""Seconds a Ping may go without its Pong before the Robot counts as lost."""
+"""Seconds a Robot may send nothing, not even a Pong, before it counts as lost."""
 INVALID_RECOVERY_PAYLOAD = "INVALID_RECOVERY_PAYLOAD"
 UNSUPPORTED_CONTRACT_VERSION = "UNSUPPORTED_CONTRACT_VERSION"
 INTERNAL_ERROR = "INTERNAL_ERROR"
@@ -97,8 +97,8 @@ class FakeReparo:
     It refuses the payloads Reparo refuses, unusable Recovery action definitions included, and
     checks every Observation it asks for (`Observe`, `Act`): the frames of contract version 4,
     within 60 s, the image at `expected_size` if given. It sends a WebSocket Ping every
-    `ping_interval` seconds, while the Robot observes or acts too, and the Robot must answer each
-    within `pong_timeout`. A violation, or a broken script, is recorded in `problems`, ends the
+    `ping_interval` seconds, while the Robot observes or acts too, and a Robot that sends
+    nothing for `pong_timeout` seconds, Pongs included, is lost. A violation, or a broken script, is recorded in `problems`, ends the
     Recovery, and raises `FakeReparoError` when the `async with` ends.
 
     A Bridge that knows its screen subclasses it: `image_size` for a size that changes while the
@@ -190,7 +190,7 @@ class FakeReparo:
             _ = uuid.UUID(recovery_id)
         except ValueError:
             return web.json_response(
-                {"detail": "Invalid recovery ID format. Must be a UUID."}, status=400
+                {"detail": "Invalid recovery ID format. Must be a UUID."}, status=422
             )
         key = request.headers.get(ROBOT_KEY_HEADER)
         if not key:
@@ -462,9 +462,14 @@ def _decode(frame: str | bytes) -> object:
     if isinstance(frame, bytes):
         return frame
     try:
-        return cast(object, json.loads(frame))
-    except json.JSONDecodeError:
+        return cast(object, json.loads(frame, parse_constant=_refuse_constant))
+    except ValueError:
         return frame
+
+
+def _refuse_constant(name: str) -> Never:
+    """NaN and the infinities, which Python reads but JSON doesn't have."""
+    raise ValueError(f"{name} is not JSON")
 
 
 def _fields(message: object) -> JsonObject:
